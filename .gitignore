@@ -6,3 +6,5 @@ __pycache__/
 *.egg-info/
 .venv/
 *.test
+.ruff_cache/
+.pytest_cache/

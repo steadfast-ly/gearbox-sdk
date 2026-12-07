@@ -1,0 +1,75 @@
+# The Instance fragment the live contract suite expects.
+#
+# Merge these entries into a running Instance, or start the whole file with
+# `just contract-local`. The names are part of the interface: the suite calls
+# Alias `contract`, and contract/README.md documents the two Caller identities
+# its keys authenticate as. Nothing here names a customer.
+#
+# The provider is the reference stub in contract/stub. Its `secret_file` is the
+# instance credential the suite's Calls dispatch on when they supply none; the
+# suite's credentials scenario sends its own key and proves the stub sees it.
+# The file must exist and be non-empty at boot (the value is never sent to the
+# stub; any key works). `/tmp/gearbox-contract/openai-key` is the path the CI
+# harness must create; `just contract-local` substitutes its own temporary path.
+callers:
+  - name: contract.sync
+    scopes: [calls:write, calls:read]
+    allow:
+      - family: stub
+        version: "1"
+    aliases: [contract]
+    priority: interactive
+    credential_providers: [openai]
+    instance_credentials:
+      openai:
+        secret_file: /tmp/gearbox-contract/openai-key
+  - name: contract.bulk
+    scopes: [calls:write, calls:read]
+    allow:
+      - family: stub
+        version: "1"
+    aliases: [contract]
+    priority: bulk
+    weight: 1
+    # The bulk Caller's queue depth is 1 so the suite can reach queue_full with
+    # one Call still open.
+    queue_depth: 1
+    credential_providers: [openai]
+    instance_credentials:
+      openai:
+        secret_file: /tmp/gearbox-contract/openai-key
+
+catalog:
+  deployments:
+    - name: contract-stub
+      maker: openai
+      family: stub
+      version: "1"
+      provider: openai
+      upstream_model: contract-model
+      base_url: http://127.0.0.1:8099/v1
+      capabilities:
+        context_window: 128000
+        max_output: 4096
+        streaming: false
+        native_schema: true
+      service_tiers: [default]
+      prices:
+        default:
+          input_usd_per_mtok: "1.00"
+          cache_read_usd_per_mtok: "0.10"
+          output_usd_per_mtok: "2.00"
+  current:
+    stub: "1"
+  provider_preference: [openai]
+
+aliases:
+  - name: contract
+    chain:
+      - family: stub
+        version: "1"
+
+admission:
+  instance: {start: 10, ceiling: 40, increase_step: 1, cooldown: 30s}
+
+routing_rules: []

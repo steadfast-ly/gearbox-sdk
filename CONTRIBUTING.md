@@ -75,6 +75,39 @@ diffs it against `gearbox/testdata/api.golden`, so a regeneration or a hand
 edit that changes the exported API fails until `just api-golden` records it
 deliberately.
 
+## The live contract suite
+
+`just check` proves the clients against a recorded contract. `just contract-test`
+proves them against a running Gearbox and a provider it can dispatch to. It
+never skips: an incomplete environment is a failed run that names what is
+missing.
+
+The suite reads `GEARBOX_URL`, `GEARBOX_CA_FILE` (optional),
+`GEARBOX_KEY_SYNC` (an interactive Caller), `GEARBOX_KEY_BULK` (a bulk Caller
+with `queue_depth: 1`) and `GEARBOX_STUB_URL`. [`contract/instance.yaml`][frag]
+is the Instance fragment the two keys authenticate into: the Callers, the Alias
+`contract` and the Deployment that points at the stub. The server must also run
+with `GEARBOX_API_SESSION_CANCEL_BATCH=1`: the Session-cancel scenario counts
+the cancel requests the client actually sends and fails when there is only one.
+Run the two suites serially against one server; they share the bulk Caller's
+single queue slot.
+
+The scenarios live in `contract/go` and `contract/python`; the reference
+provider stub lives in `contract/stub`. Both are separate Go modules, so the
+ordinary `go test ./...` needs no server, and `just contract-check` (part of
+`just check`) compiles, lints and type-checks them and runs the stub's unit
+tests.
+[`contract/README.md`][contract-readme] specifies the stub's behaviour and the
+scenario list. The public repository owns both sides of the test contract: a
+server build runs the stub from this repository rather than inventing its own.
+
+For a local end-to-end run, `GEARBOX_BIN=/path/to/gearbox just contract-local`
+starts Postgres, the binary and the stub, runs the suite, and tears everything
+down.
+
+[frag]: contract/instance.yaml
+[contract-readme]: contract/README.md
+
 ## Release
 
 A release is a tag on `origin/main`. Tags are immutable: repair a bad release

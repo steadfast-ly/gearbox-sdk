@@ -32,9 +32,10 @@ default:
 # Everything CI runs.
 # Format check, vet, the spec contract test, the generated-client gate, the
 # API-reference completeness test, the race suite, the exported-API golden, the
-# build, the licence sync, the Python lint/type/test/floor/build gates, and the
-# script tests.
-check: fmt-check vet spec-check check-generated docsgen-check api-check test build license-check python-check scripts-test
+# build, the licence sync, the Python lint/type/test/floor/build gates, the
+# script tests, and the live contract suite's packages compiled and linted
+# (never run: it needs a server).
+check: fmt-check vet spec-check check-generated docsgen-check api-check test build license-check python-check scripts-test contract-check
 
 build:
     {{ GO }} build ./...
@@ -206,6 +207,56 @@ scripts-test:
     scripts/test-spec-sync-prepare.sh
     scripts/test-spec-sync-publish-check.sh
     scripts/test-pypi-plan.sh
+    scripts/test-contract-certs.sh
+
+# ---------------------------------------------------------------------------
+# The live contract suite (contract/README.md).
+#
+# contract-check is the server-free half: the stub's unit tests, the Go
+# scenarios compiled, and the Python scenarios linted and type-checked.
+# contract-test is the live run; it needs a running Gearbox and the stub, so it
+# is never part of `check`. The suites fail, never skip, when the environment
+# is incomplete.
+# ---------------------------------------------------------------------------
+
+# Compile and lint the live contract suite without a server
+contract-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd contract/stub && {{ GO }} vet ./... && {{ GO }} test -count=1 ./...)
+    (cd contract/go && {{ GO }} vet ./...)
+    (cd contract/python && uv run --quiet --project ../../python ruff format --check .)
+    (cd contract/python && uv run --quiet --project ../../python ruff check .)
+    (cd contract/python && uv run --quiet --project ../../python mypy .)
+    (cd contract/python && uv run --quiet --project ../../python pytest test_support.py)
+
+# Run the Go and Python live suites against GEARBOX_URL
+contract-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    missing=()
+    for name in GEARBOX_URL GEARBOX_KEY_SYNC GEARBOX_KEY_BULK GEARBOX_STUB_URL; do
+        if [[ -z "${!name:-}" ]]; then
+            missing+=("$name")
+        fi
+    done
+    if (( ${#missing[@]} > 0 )); then
+        echo "contract-test: set ${missing[*]} to run the live contract suite (see contract/README.md)" >&2
+        exit 1
+    fi
+    # The published examples are generated here, never committed, so the
+    # published-example scenario cannot run against a stale copy.
+    {{ GO }} run ./tools/docsgen -spec {{ SPEC }} -out {{ DOCS_REF }}
+    (cd contract/go && {{ GO }} test -count=1 ./...)
+    (cd contract/python && uv run --quiet --project ../../python pytest)
+
+# Run the reference provider stub (contract/README.md)
+contract-stub:
+    (cd contract/stub && {{ GO }} run .)
+
+# Start Postgres, GEARBOX_BIN and the stub, then run contract-test
+contract-local:
+    scripts/contract-local.sh
 
 # Render the API reference from the vendored contract into the site source.
 # The output is gitignored: `docs-build` and `docs-serve` regenerate it, so a

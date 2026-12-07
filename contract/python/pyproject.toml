@@ -1,0 +1,23 @@
+# The live contract suite's own tool config. It is not a package: the tests run
+# against the installed `gearbox` package from python/, via
+# `uv run --project ../../python pytest`.
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]
+
+# The package's strict settings, against the package as installed in the
+# `--project ../../python` environment.
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+mypy_path = "../../python/src"
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["."]
