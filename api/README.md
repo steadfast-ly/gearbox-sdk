@@ -22,8 +22,8 @@ with `openapi.yaml`.
 | Field | Value |
 | --- | --- |
 | Source repository | `steadfast-ly/gearbox` |
-| Source revision | `179237ef9f9fa990bfe7f4d76a520d06eb53383f` |
+| Source revision | `46dc049b3e26d7a9e2b9df14b531fd32d028cc2b` |
 | Source path | `api/openapi.yaml` |
-| SHA-256 | `4ea58c1cdf6af3d01ab11cc11dc8cd81e9f9106ee8abe84e8c8a32291627a0c1` |
+| SHA-256 | `c31062e318bc5691022b15d83c7c20e5fc0fd6a1e9169616279b439419e11cee` |
 | Contract version | `0.1.0` |
 | Vendored on | 2026-12-07 |

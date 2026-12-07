@@ -82,6 +82,10 @@ jobs:
       - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
         if: steps.prepare.outputs.proceed == 'true'
 
+      - name: Install the pinned code generator
+        if: steps.prepare.outputs.proceed == 'true'
+        run: just tools
+
       # `just generate` validates the input contract (dialect and the
       # operations the clients use) and runs the generator. It does NOT run
       # `just check`: the provenance record is rewritten next, and a spec that

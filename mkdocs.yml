@@ -51,5 +51,6 @@ nav:
       - Versioning: concepts/versioning.md
   - Guides:
       - Installing: guides/installing.md
+      - Go client: guides/go.md
   - Reference:
       - The OpenAPI document: reference/spec.md

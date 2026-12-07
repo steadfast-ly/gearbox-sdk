@@ -1,26 +1,34 @@
 # Gearbox SDK.
 #
-# api/openapi.yaml is VENDORED from Gearbox's release and api/ embeds it. The
-# generated clients are never hand-edited: `just generate` is the only
-# sanctioned way to regenerate them. The regenerate-and-diff gate that enforces
-# that in CI lands with the generated client.
+# api/openapi.yaml is VENDORED from Gearbox's release and api/ embeds it.
+# internal/gen is generated from it and is never hand-edited: `just generate` is
+# the only sanctioned way to change it, and `just check-generated` fails the
+# build when the committed code and the vendored spec disagree.
 
 # Recipe arguments reach the shell as "$1", "$2", ... -- never as template
 # interpolation -- so a branch-derived value cannot become shell syntax.
 set positional-arguments
 
-GO       := env_var_or_default("GO", "go")
-PYTHON   := env_var_or_default("PYTHON", "python3")
-DOCS_REQ := "docs/requirements.txt"
+GO           := env_var_or_default("GO", "go")
+PYTHON       := env_var_or_default("PYTHON", "python3")
+DOCS_REQ     := "docs/requirements.txt"
+# The pinned generator, resolved at runtime: whatever is on PATH, falling back
+# to GOPATH/bin. `check-codegen-version` refuses to run against another version.
+OAPI_CODEGEN := `command -v oapi-codegen 2>/dev/null || echo "$(go env GOPATH)/bin/oapi-codegen"`
+OAPI_VERSION := "v2.8.0"
+SPEC         := "api/openapi.yaml"
+GEN_DIR      := "internal/gen"
+GEN_FILE     := "internal/gen/client.gen.go"
 
 # List the available recipes
 default:
     @just --list
 
 # Everything CI runs.
-# Format check, vet, the spec contract test, the race suite, the build, the
-# licence sync, the Python build/import check, and the script tests.
-check: fmt-check vet spec-check test build license-check python-check scripts-test
+# Format check, vet, the spec contract test, the generated-client gate, the race
+# suite, the build, the licence sync, the Python build/import check, and the
+# script tests.
+check: fmt-check vet spec-check check-generated api-check test build license-check python-check scripts-test
 
 build:
     {{ GO }} build ./...
@@ -57,13 +65,80 @@ spec-contract:
 spec-check: spec-contract
     {{ GO }} test -count=1 ./api -run 'TestProvenance'
 
-# There is no generated output yet, so this validates the contract -- which is
-# also what spec-sync runs on an incoming spec. The Go client (oapi-codegen)
-# and the API reference pages extend this recipe when they land.
+# Install the pinned code generator
+tools:
+    {{ GO }} install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@{{ OAPI_VERSION }}
 
-# Regenerate the clients from the vendored spec
-generate: spec-contract
-    @echo "api/openapi.yaml is valid; nothing is generated from it yet"
+# The generator's output changes between releases, so `check-generated`
+# compares committed code against whatever is on PATH. Assert the version
+# before either target runs, so a newer generator is not mistaken for contract
+# drift and an older one cannot hide it.
+check-codegen-version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ! -x "{{ OAPI_CODEGEN }}" ]]; then
+        echo "oapi-codegen not found; run 'just tools'" >&2
+        exit 1
+    fi
+    found="$("{{ OAPI_CODEGEN }}" --version | tail -1)"
+    if [[ "$found" != "{{ OAPI_VERSION }}" ]]; then
+        echo "ERROR: oapi-codegen $found found, but this repo pins {{ OAPI_VERSION }}." >&2
+        echo "       Run 'just tools' to install the pinned version." >&2
+        exit 1
+    fi
+
+# Regenerate internal/gen from the vendored spec. specprep rewrites the two
+# shapes oapi-codegen cannot type from this document as it is; the vendored
+# file is never edited.
+generate: spec-contract check-codegen-version
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    {{ GO }} run ./tools/specprep -in {{ SPEC }} -out "$tmp/openapi.yaml"
+    (cd {{ GEN_DIR }} && "{{ OAPI_CODEGEN }}" --config oapi-codegen.yaml "$tmp/openapi.yaml")
+    gofmt -w {{ GEN_FILE }}
+
+# The gate. Regenerates into a scratch tree and diffs; a mismatch means either
+# the spec was revendored without regenerating, or the generated file was
+# hand-edited. Both are the same failure: the committed client no longer
+# describes the committed contract.
+check-generated: check-codegen-version
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    {{ GO }} run ./tools/specprep -in {{ SPEC }} -out "$tmp/openapi.yaml"
+    mkdir -p "$tmp/out"
+    cp {{ GEN_DIR }}/oapi-codegen.yaml "$tmp/out/"
+    (cd "$tmp/out" && "{{ OAPI_CODEGEN }}" --config oapi-codegen.yaml "$tmp/openapi.yaml")
+    gofmt -w "$tmp/out/client.gen.go"
+    if ! diff -u {{ GEN_FILE }} "$tmp/out/client.gen.go" > "$tmp/drift.diff"; then
+        echo "ERROR: {{ GEN_FILE }} does not match {{ SPEC }}." >&2
+        echo "       Run 'just generate' and commit the result." >&2
+        head -60 "$tmp/drift.diff"
+        exit 1
+    fi
+    echo "generated client matches {{ SPEC }}"
+
+# Rewrite the exported-API golden. Run this deliberately after a public change.
+api-golden:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p gearbox/testdata
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    {{ GO }} run ./tools/apigolden > "$tmp"
+    mv "$tmp" gearbox/testdata/api.golden
+
+# Fail when the exported API differs from the committed golden.
+api-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    {{ GO }} run ./tools/apigolden > "$tmp"
+    diff -u gearbox/testdata/api.golden "$tmp"
 
 # Rewrite api/README.md's provenance table for a vendored copy.
 # The revision is Gearbox's release tag, or the commit of an untagged vendor;

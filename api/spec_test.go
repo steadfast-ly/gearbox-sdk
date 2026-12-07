@@ -47,6 +47,11 @@ func TestSpecDeclaresTheCallerAPI(t *testing.T) {
 		{"/v1/calls/{id}", "get", "getCall"},
 		{"/v1/calls/{id}", "delete", "cancelCall"},
 		{"/v1/sessions/{id}", "get", "getSession"},
+		{"/v1/sessions/{id}/calls", "get", "listSessionCalls"},
+		{"/v1/sessions/{id}/calls", "delete", "cancelSession"},
+		{"/v1/usage", "get", "getUsage"},
+		{"/v1/aliases", "get", "listAliases"},
+		{"/v1/credentials/{provider}", "put", "putCallerCredential"},
 	} {
 		ops, ok := doc.Paths[want.path]
 		if !ok {

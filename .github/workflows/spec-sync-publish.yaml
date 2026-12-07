@@ -173,10 +173,10 @@ jobs:
           trailer="$(git log -1 --format=%B FETCH_HEAD 2>/dev/null | sed -n 's/^Synced-from: //p' | head -n1 || true)"
           if [[ -n "$trailer" ]]; then source_sha="$trailer"; fi
           body="$(cat <<BODY
-          Syncs \`api/openapi.yaml\`, refreshes its provenance record in
-          \`api/README.md\`, and regenerates the clients, so all of it lands in the
-          same commit. The regenerate-and-diff gate that enforces this in CI
-          lands with the generated client.
+          Syncs api/openapi.yaml, refreshes its provenance record in
+          api/README.md, and regenerates the clients, so all of it lands in the
+          same commit. just check-generated regenerates the client in CI and
+          fails on any diff.
 
           The spec was validated and regenerated from \`main\`'s code, not from
           this branch: only \`api/openapi.yaml\` is taken from it.

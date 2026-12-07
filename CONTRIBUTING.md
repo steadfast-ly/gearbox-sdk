@@ -28,8 +28,9 @@ branch `spec-sync/vX.Y.Z`; that push runs two workflows.
    that, pushes with a lease, and opens or updates the pull request. The token
    travels in git's config environment, never argv.
 
-When a generated client adds a path, add it to `scripts/spec-sync-paths.txt`;
-both workflows refuse anything not on that list.
+`internal/gen/client.gen.go` is on `scripts/spec-sync-paths.txt`; when a
+generated client adds a path, add it there too. Both workflows refuse anything
+not on that list.
 
 The token comes from a separate App with Contents and Pull requests write only
 -- never the Renovate App's Workflows write, which a compromised spec push
@@ -65,8 +66,14 @@ all of it in one commit on a branch.
 
 `just check` fails when `api/README.md`'s SHA-256 or contract version disagrees
 with `api/openapi.yaml`, so a hand edit, or a sync that forgot the provenance
-step, is caught in CI. The regenerate-and-diff gate for the generated clients
-lands with them.
+step, is caught in CI. `just check-generated` is the regenerate-and-diff gate
+for `internal/gen`: it regenerates into a scratch tree and fails on any diff.
+`just api-check` rebuilds a `go/types` snapshot of every exported identifier of
+`./gearbox` — alias targets expanded transitively, exported fields with JSON
+tags and pointer-ness, value and pointer method sets, and constant values — and
+diffs it against `gearbox/testdata/api.golden`, so a regeneration or a hand
+edit that changes the exported API fails until `just api-golden` records it
+deliberately.
 
 ## Release
 

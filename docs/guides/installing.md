@@ -8,9 +8,11 @@ Releases are tagged `vX.Y.Z`; pin a tag rather than a branch.
 go get github.com/steadfast-ly/gearbox-sdk@vX.Y.Z
 ```
 
-The module is `github.com/steadfast-ly/gearbox-sdk`. The Go client package lands
-with the first tagged release; the contract is embedded in the module, so
-building against it needs nothing from a Gearbox installation.
+The module is `github.com/steadfast-ly/gearbox-sdk`. The client is the
+`gearbox` package; `internal/gen` is generated from the vendored contract and
+is not a public API. The contract is embedded in the module, so building
+against it needs nothing from a Gearbox installation. See
+[the Go guide](go.md).
 
 ## Python
 

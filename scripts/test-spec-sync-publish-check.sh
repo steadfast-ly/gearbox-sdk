@@ -35,14 +35,15 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 
 artifact() { # name
     local d="$tmp/$1"
-    mkdir -p "$d/api"
+    mkdir -p "$d/api" "$d/internal/gen"
     printf '%s\n' "$base" > "$d/base_sha"
     printf '%s\n' "$head" > "$d/head_sha"
     printf 'spec-sync/v1.2.3\n' > "$d/ref"
     printf 'v1.2.3\n' > "$d/version"
-    printf 'api/openapi.yaml\napi/README.md\n' > "$d/manifest.txt"
+    printf 'api/openapi.yaml\napi/README.md\ninternal/gen/client.gen.go\n' > "$d/manifest.txt"
     printf 'spec\n' > "$d/api/openapi.yaml"
     printf 'readme\n' > "$d/api/README.md"
+    printf 'generated\n' > "$d/internal/gen/client.gen.go"
     : > "$d/commit-body.txt"
     printf 'gearbox-release[bot] <gearbox-release@users.noreply.github.com>\n' > "$d/commit-author.txt"
     echo "$d"

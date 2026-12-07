@@ -15,9 +15,9 @@ vendored OpenAPI document, and the **SDK version**, the tag you pin.
 3. CI checks the pull request; a maintainer merges it.
 
 The same-commit invariant is the point: a commit in this repository never
-carries a spec and a client that disagree. The regenerate-and-diff gate that
-enforces it in CI lands with the generated client; until then `just check`
-guards the contract and its provenance record.
+carries a spec and a client that disagree. `just check-generated` regenerates
+the client and fails on any diff, so `just check` guards the contract, its
+provenance record and the generated code together.
 
 ## What the SDK version means
 

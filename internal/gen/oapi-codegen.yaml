@@ -1,0 +1,16 @@
+# Generation settings for the Gearbox client models.
+#
+# `always-prefix-enum-values` keeps a shared value from colliding: without it
+# oapi-codegen emits unprefixed constants at package scope, and the contract
+# already shares `succeeded` and `failed` between several enums.
+#
+# `skip-prune` keeps every component schema, so a type the hand-written layer
+# exposes is not dropped when no operation happens to reference it.
+package: gen
+output: client.gen.go
+generate:
+  models: true
+output-options:
+  skip-prune: true
+compatibility:
+  always-prefix-enum-values: true
