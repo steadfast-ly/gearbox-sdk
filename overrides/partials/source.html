@@ -1,0 +1,15 @@
+{#-
+  The default partial carries the theme's source component attribute, which
+  makes the theme's JavaScript fetch the repository's latest release and
+  counters from api.github.com. This site makes no third-party runtime
+  requests, so the attribute is omitted and the link stays a plain anchor.
+-#}
+<a href="{{ config.repo_url }}" title="{{ lang.t('source') }}" class="md-source" rel="noopener">
+  <div class="md-source__icon md-icon">
+    {% set icon = config.theme.icon.repo or "fontawesome/brands/git-alt" %}
+    {% include ".icons/" ~ icon ~ ".svg" %}
+  </div>
+  <div class="md-source__repository">
+    {{ config.repo_name }}
+  </div>
+</a>

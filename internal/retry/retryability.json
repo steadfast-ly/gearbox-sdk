@@ -1,0 +1,127 @@
+{
+  "body_too_large": {
+    "status": 413,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "budget_exceeded": {
+    "status": 429,
+    "automatic": false,
+    "why": "both clients return a `429 budget_exceeded` to the caller"
+  },
+  "capability_unavailable": {
+    "status": 422,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "context_exceeded": {
+    "status": 422,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "credential_expired": {
+    "status": 422,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "credential_header_too_large": {
+    "status": 413,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "credential_missing": {
+    "status": 422,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "forbidden": {
+    "status": 403,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "idempotency_conflict": {
+    "status": 409,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "idempotency_key_missing": {
+    "status": 400,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "internal": {
+    "status": 500,
+    "automatic": true,
+    "why": "both clients retry every `5xx`"
+  },
+  "max_cost_too_low": {
+    "status": 422,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "not_found": {
+    "status": 404,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "operator_header_invalid": {
+    "status": 400,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "operator_not_console": {
+    "status": 403,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "operator_required": {
+    "status": 401,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "policy_denied": {
+    "status": 422,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "queue_full": {
+    "status": 429,
+    "automatic": true,
+    "why": "both clients retry a `429` with `Retry-After`"
+  },
+  "rate_limited": {
+    "status": 429,
+    "automatic": true,
+    "why": "both clients retry a `429` with `Retry-After`"
+  },
+  "request_invalid": {
+    "status": 400,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "schema_invalid": {
+    "status": 400,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "selector_unavailable": {
+    "status": 422,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "unauthenticated": {
+    "status": 401,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
+  "unavailable": {
+    "status": 503,
+    "automatic": true,
+    "why": "both clients retry a `503`; a failed sync wait carries `call_id` and `Location` and is returned"
+  },
+  "unsupported": {
+    "status": 400,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  }
+}

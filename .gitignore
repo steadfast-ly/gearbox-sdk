@@ -1,4 +1,5 @@
 /site/
+/docs/reference/api/
 /dist/
 /python/dist/
 __pycache__/

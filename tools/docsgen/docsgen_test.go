@@ -1,0 +1,667 @@
+package main
+
+import (
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/steadfast-ly/gearbox-sdk/internal/retry"
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	specPath = "../../api/openapi.yaml"
+	docsRoot = "../.."
+)
+
+var (
+	anchorPattern = regexp.MustCompile(`\{: #([A-Za-z0-9_.-]+) \}`)
+	linkPattern   = regexp.MustCompile(`\]\(((?:\.\./)*[a-z0-9-]+(?:/[a-z0-9-]+)*\.md)(?:#([A-Za-z0-9_.-]+))?\)`)
+)
+
+func mustLoad(t *testing.T) *document {
+	t.Helper()
+	doc, err := load(specPath)
+	if err != nil {
+		t.Fatalf("load %s: %v", specPath, err)
+	}
+	return doc
+}
+
+func readTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(filePath string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		relative, err := filepath.Rel(dir, filePath)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return err
+		}
+		files[filepath.ToSlash(relative)] = string(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func generatePages(t *testing.T) map[string]string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := generate(mustLoad(t), dir); err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	return readTree(t, dir)
+}
+
+func declaredStatuses(t *testing.T, doc *document) map[string][]int {
+	t.Helper()
+	r := &renderer{doc: doc, res: &resolver{doc: doc}}
+	statuses := map[string][]int{}
+	for _, path := range sortedKeys(doc.Paths) {
+		for _, m := range doc.Paths[path].methods() {
+			if m.op == nil {
+				continue
+			}
+			for _, code := range sortedStatuses(m.op.Responses) {
+				resp := r.res.response(m.op.Responses[code])
+				if resp == nil {
+					continue
+				}
+				status, err := strconv.Atoi(code)
+				if err != nil {
+					continue
+				}
+				for _, name := range resp.ProblemTypes {
+					if !containsInt(statuses[name], status) {
+						statuses[name] = append(statuses[name], status)
+					}
+				}
+			}
+		}
+	}
+	return statuses
+}
+
+func allProblemTypes(t *testing.T, doc *document) map[string]bool {
+	t.Helper()
+	r := &renderer{doc: doc, res: &resolver{doc: doc}}
+	r.collectProblemsFor(true)
+	if r.res.err != nil {
+		t.Fatal(r.res.err)
+	}
+	names := map[string]bool{}
+	for name := range r.problems {
+		names[name] = true
+	}
+	return names
+}
+
+// Every Caller operation and every schema and problem type it can reach must
+// appear in the generated reference, and the operator-only surface must not.
+func TestReferenceCoversTheSpec(t *testing.T) {
+	doc := mustLoad(t)
+	pages := generatePages(t)
+
+	var operations strings.Builder
+	for name, page := range pages {
+		if !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		switch name {
+		case "index.md", "schemas.md", "problems.md":
+			continue
+		}
+		operations.WriteString(page)
+	}
+	operationPages := operations.String()
+
+	for _, path := range sortedKeys(doc.Paths) {
+		for _, m := range doc.Paths[path].methods() {
+			if m.op == nil {
+				continue
+			}
+			if strings.HasPrefix(path, "/v1/operator/") {
+				if strings.Contains(operationPages, m.op.OperationID) {
+					t.Errorf("%s %s: operator operation %q leaked into the Caller reference",
+						m.method, path, m.op.OperationID)
+				}
+				continue
+			}
+			if !strings.Contains(operationPages, "{: #"+m.op.OperationID+" }") {
+				t.Errorf("%s %s: operation %q has no section", m.method, path, m.op.OperationID)
+			}
+			if !strings.Contains(operationPages, m.method+" "+path) {
+				t.Errorf("%s %s: the section does not name the method and path", m.method, path)
+			}
+		}
+	}
+
+	r := &renderer{doc: doc, res: &resolver{doc: doc}}
+	reachable := r.callerSchemas()
+	if r.res.err != nil {
+		t.Fatal(r.res.err)
+	}
+	for name := range doc.Components.Schemas {
+		anchor := "{: #schema-" + name + " }"
+		switch {
+		case reachable[name] && !strings.Contains(pages["schemas.md"], anchor):
+			t.Errorf("schema %q is reachable from the Caller API but has no section", name)
+		case !reachable[name] && strings.Contains(pages["schemas.md"], anchor):
+			t.Errorf("operator-only schema %q appears in the public reference", name)
+		}
+	}
+
+	r.collectProblems()
+	if r.res.err != nil {
+		t.Fatal(r.res.err)
+	}
+	for name := range r.problems {
+		if !strings.Contains(pages["problems.md"], "{: #type-"+name+" }") {
+			t.Errorf("problem type %q has no section on the problem-types page", name)
+		}
+	}
+	for name := range allProblemTypes(t, doc) {
+		if _, ok := r.problems[name]; ok {
+			continue
+		}
+		if strings.Contains(pages["problems.md"], "{: #type-"+name+" }") {
+			t.Errorf("operator-only problem type %q appears in the public reference", name)
+		}
+	}
+
+	if !strings.Contains(pages["index.md"], "Operator endpoints") {
+		t.Error("the index does not say operator endpoints exist")
+	}
+	if !strings.Contains(pages["index.md"], "`/v1/operator/*`") {
+		t.Error("the index does not name the operator path prefix")
+	}
+}
+
+// The public pages must not carry a schema or problem type that only the
+// operator surface can reach.
+func TestReferenceExcludesOperatorOnlySurface(t *testing.T) {
+	doc := mustLoad(t)
+	pages := generatePages(t)
+
+	r := &renderer{doc: doc, res: &resolver{doc: doc}}
+	reachable := r.callerSchemas()
+	for name := range doc.Components.Schemas {
+		if reachable[name] {
+			continue
+		}
+		if strings.Contains(pages["schemas.md"], "{: #schema-"+name+" }") {
+			t.Errorf("operator-only schema %q appears in schemas.md", name)
+		}
+	}
+	for _, name := range []string{"operator_header_invalid", "operator_required"} {
+		if strings.Contains(pages["problems.md"], "{: #type-"+name+" }") {
+			t.Errorf("operator-only problem type %q appears in problems.md", name)
+		}
+	}
+	// A non-console Caller that presents the attribution headers is answered
+	// 403 with this type on any route, so it is part of the Caller reference.
+	if !strings.Contains(pages["problems.md"], "{: #type-operator_not_console }") {
+		t.Error("operator_not_console is Caller-reachable and should be documented")
+	}
+}
+
+// A generated link must resolve inside the generated site; mkdocs strict would
+// otherwise fail the docs build after generation had already succeeded.
+func TestReferenceLinksResolve(t *testing.T) {
+	pages := generatePages(t)
+
+	anchors := map[string]map[string]bool{}
+	for name, page := range pages {
+		anchors[name] = map[string]bool{}
+		for _, match := range anchorPattern.FindAllStringSubmatch(page, -1) {
+			anchors[name][match[1]] = true
+		}
+	}
+
+	const generated = "docs/reference/api"
+	for name, page := range pages {
+		for _, match := range linkPattern.FindAllStringSubmatch(page, -1) {
+			target, anchor := match[1], match[2]
+			resolved := path.Join(generated, target)
+			if file, ok := strings.CutPrefix(resolved, generated+"/"); ok {
+				if _, ok := pages[file]; !ok {
+					t.Errorf("%s links to %s, which is not generated", name, target)
+					continue
+				}
+				if anchor != "" && !anchors[file][anchor] {
+					t.Errorf("%s links to %s#%s, which does not exist", name, target, anchor)
+				}
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(docsRoot, resolved)); err != nil {
+				t.Errorf("%s links to %s, which is not in the docs tree", name, target)
+			}
+		}
+	}
+}
+
+// A reference generated twice from one spec must be byte-identical, or the
+// docs build would show a diff that no author made.
+func TestReferenceIsDeterministic(t *testing.T) {
+	doc := mustLoad(t)
+	dirs := []string{t.TempDir(), t.TempDir()}
+	for _, dir := range dirs {
+		if err := generate(doc, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := readTree(t, dirs[0]), readTree(t, dirs[1])
+	if len(first) != len(second) {
+		t.Fatalf("two runs wrote %d and %d files", len(first), len(second))
+	}
+	for name, page := range first {
+		if page != second[name] {
+			t.Errorf("%s differs between two runs", name)
+		}
+	}
+}
+
+// The reference is public. It must not cite the internal design, an ADR, a
+// delivery slice or a server environment variable.
+func TestReferenceUsesPublicLanguage(t *testing.T) {
+	forbidden := []*regexp.Regexp{
+		regexp.MustCompile(`DESIGN §`),
+		regexp.MustCompile(`\bADR\b`),
+		regexp.MustCompile(`slice \d`),
+		regexp.MustCompile(`GEARBOX_`),
+	}
+	for name, page := range generatePages(t) {
+		for _, pattern := range forbidden {
+			if pattern.MatchString(page) {
+				t.Errorf("%s contains %q", name, pattern.String())
+			}
+		}
+	}
+}
+
+// The retry table is the single source the Go and Python client tests check
+// against their own classification. Here it must still cover the contract:
+// every entry names a declared type, and every Caller type has an entry.
+func TestRetryabilityTableCoversTheContract(t *testing.T) {
+	doc := mustLoad(t)
+	all := allProblemTypes(t, doc)
+	declared := declaredStatuses(t, doc)
+	for name, entry := range retry.Entries() {
+		if !all[name] {
+			t.Errorf("retryability lists %q, but no response declares it", name)
+			continue
+		}
+		if !containsInt(declared[name], entry.Status) {
+			t.Errorf("%s: retryability says status %d, the contract declares %v", name, entry.Status, declared[name])
+		}
+	}
+	r := &renderer{doc: doc, res: &resolver{doc: doc}}
+	r.collectProblems()
+	for name := range r.problems {
+		if _, ok := retry.Lookup(name); !ok {
+			t.Errorf("problem type %q has no entry in internal/retry/retryability.json", name)
+		}
+	}
+}
+
+// A generated request body is copy-pasteable. Validate every exported example
+// against the schema the operation declares, with the validator the server
+// uses, so a body the server would refuse cannot ship.
+func TestRequestExamplesValidate(t *testing.T) {
+	doc := mustLoad(t)
+	pages := generatePages(t)
+	checked := 0
+	for _, path := range sortedKeys(doc.Paths) {
+		for _, m := range doc.Paths[path].methods() {
+			if m.op == nil || m.op.RequestBody == nil {
+				continue
+			}
+			media := m.op.RequestBody.Content["application/json"]
+			if media == nil || media.Schema == nil {
+				continue
+			}
+			if media.Schema.Ref == "" {
+				t.Fatalf("%s %s: the request body is inline; teach the example test to validate it",
+					m.method, path)
+			}
+			raw, ok := pages["examples/"+m.op.OperationID+".json"]
+			if !ok {
+				t.Errorf("%s %s: no exported example body", m.method, path)
+				continue
+			}
+			var body any
+			if err := json.Unmarshal([]byte(raw), &body); err != nil {
+				t.Fatalf("%s: %v", m.op.OperationID, err)
+			}
+			if err := validateAgainstDocument(t, media.Schema.Ref, body); err != nil {
+				t.Errorf("%s %s: the example does not validate: %v", m.method, path, err)
+			}
+			checked++
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no request-body example was validated")
+	}
+}
+
+func validateAgainstDocument(t *testing.T, ref string, body any) error {
+	t.Helper()
+	raw, err := os.ReadFile(specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	compiler := jsonschema.NewCompiler()
+	const base = "https://gearbox.test/openapi.json"
+	if err := compiler.AddResource(base, doc); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := compiler.Compile(base + ref)
+	if err != nil {
+		return err
+	}
+	return schema.Validate(body)
+}
+
+// The schema's `required` list cannot express every server rule: a text block
+// with an empty `text` is refused even though only `type` is required.
+func TestAcceptExampleFillsTextBlocks(t *testing.T) {
+	pages := generatePages(t)
+	var body struct {
+		Messages []struct {
+			Content []map[string]any `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(pages["examples/acceptCall.json"]), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Messages) == 0 || len(body.Messages[0].Content) == 0 {
+		t.Fatal("the accept example has no message content")
+	}
+	block := body.Messages[0].Content[0]
+	if block["type"] != "text" {
+		t.Fatalf("the accept example's first block is %v, want text", block["type"])
+	}
+	if text, _ := block["text"].(string); text == "" {
+		t.Fatal("the accept example's text block has no text; the server refuses it")
+	}
+}
+
+func TestExampleOverridesNameDeclaredSchemas(t *testing.T) {
+	doc := mustLoad(t)
+	for name := range exampleOverrides {
+		if _, ok := doc.Components.Schemas[name]; !ok {
+			t.Errorf("exampleOverrides names %q, which the contract does not declare", name)
+		}
+	}
+}
+
+// The metadata example must not send a header the contract ignores without
+// ?content=true, and the content-read example must show the query.
+func TestGetCallExamplesShowTheContentRead(t *testing.T) {
+	pages := generatePages(t)
+	page := pages["calls.md"]
+
+	metadata := section(page, "example-getCall")
+	if metadata == "" {
+		t.Fatal("the getCall example is missing")
+	}
+	if strings.Contains(metadata, "On-Behalf-Of") {
+		t.Error("the metadata example sends On-Behalf-Of without ?content=true")
+	}
+
+	content := section(page, "example-getCall-content")
+	if content == "" {
+		t.Fatal("the getCall content-read example is missing")
+	}
+	if !strings.Contains(content, "content=true") {
+		t.Error("the content-read example does not carry ?content=true")
+	}
+	if !strings.Contains(content, "On-Behalf-Of: user-1") {
+		t.Error("the content-read example does not carry On-Behalf-Of")
+	}
+}
+
+// The Caller-scoped credential endpoint refuses a credential with no expiry.
+func TestCallerCredentialExampleUsesExpiryBearingType(t *testing.T) {
+	pages := generatePages(t)
+	example := section(pages["credentials.md"], "example-putCallerCredential")
+	if example == "" {
+		t.Fatal("the putCallerCredential example is missing")
+	}
+	if strings.Contains(example, `type="api-key"`) {
+		t.Error("the putCallerCredential example sends an api-key, which has no expiry")
+	}
+	if !strings.Contains(example, `type="federated"`) && !strings.Contains(example, `type="bedrock-short-term"`) {
+		t.Error("the putCallerCredential example does not send an expiry-bearing credential type")
+	}
+}
+
+// A copied example must authenticate: the token is double-quoted so the shell
+// expands it, and the key is generated rather than fixed.
+func TestCurlExamplesQuoteTheTokenAndGenerateAKey(t *testing.T) {
+	pages := generatePages(t)
+	example := section(pages["calls.md"], "example-acceptCall")
+	for _, want := range []string{
+		"KEY=$(uuidgen)\ncurl -X POST",
+		`-H "Authorization: Bearer $TOKEN"`,
+		`-H "Idempotency-Key: $KEY"`,
+		"Rerun only the curl line",
+		`-H 'Gearbox-Credentials: anthropic="sk-ant-example";type="api-key"'`,
+	} {
+		if !strings.Contains(example, want) {
+			t.Errorf("the accept example does not contain %q", want)
+		}
+	}
+	if strings.Contains(example, "KEY=$(uuidgen) \\") {
+		t.Error("the key assignment continues into the curl; it would not set a shell variable")
+	}
+}
+
+// Inline objects and union branches are rendered with their members, types,
+// constraints, required flags and descriptions.
+func TestInlineMembersAreRendered(t *testing.T) {
+	pages := generatePages(t)
+	for _, check := range []struct {
+		page string
+		want string
+	}{
+		{"calls.md", "| `tool_choice.name` | string — at least 1 character | yes |  | tool_choice one of 2 |"},
+		{"calls.md", "| `thinking.budget_tokens` | integer — at least 1 | yes |  | thinking one of 1 |"},
+		{"calls.md", "| `thinking.effort` | one of `low`, `medium`, `high` | yes |  | thinking one of 2 |"},
+		{"schemas.md", "| `structured_output.repairs.min` | integer | yes |  |"},
+		{"schemas.md", "| `structured_output.repairs.default` | integer | yes |  |"},
+		{"schemas.md", "{`alias`: string"},
+	} {
+		if !strings.Contains(pages[check.page], check.want) {
+			t.Errorf("%s does not contain %q", check.page, check.want)
+		}
+	}
+	// The two thinking members are separate groups, not siblings with one
+	// branch's Required flag.
+	budget := strings.Index(pages["calls.md"], "thinking one of 1")
+	effort := strings.Index(pages["calls.md"], "thinking one of 2")
+	if budget < 0 || effort < 0 || budget > effort {
+		t.Error("the thinking union branches are not rendered as ordered groups")
+	}
+}
+
+// Generation owns its output tree: a page or example from a removed operation
+// must not survive a regeneration.
+func TestGenerationReplacesTheOutputTree(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "examples"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []string{"stale.md", "examples/stale.json"} {
+		if err := os.WriteFile(filepath.Join(dir, stale), []byte("stale"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := generate(mustLoad(t), dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []string{"stale.md", "examples/stale.json"} {
+		if _, err := os.Stat(filepath.Join(dir, stale)); !os.IsNotExist(err) {
+			t.Errorf("%s survived regeneration", stale)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "calls.md")); err != nil {
+		t.Errorf("the regenerated calls page is missing: %v", err)
+	}
+}
+
+// The failure-code table is hand-written because the contract does not
+// enumerate failed-Call codes. This test pins the server's documented set.
+func TestFailureCodeTableCoversTheSet(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(docsRoot, "docs/concepts/errors.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const heading = "## What a failed Call carries"
+	text := string(data)
+	start := strings.Index(text, heading)
+	if start < 0 {
+		t.Fatalf("errors.md has no %q section", heading)
+	}
+	found := map[string]bool{}
+	for _, line := range strings.Split(text[start:], "\n") {
+		if strings.HasPrefix(line, "| `") {
+			rest := strings.TrimPrefix(line, "| `")
+			code, _, ok := strings.Cut(rest, "`")
+			if ok {
+				found[code] = true
+			}
+			continue
+		}
+		if len(found) > 0 && !strings.HasPrefix(line, "|") {
+			break
+		}
+	}
+	// The contract does not enumerate failed-Call codes. This list is the
+	// server's failure classifier (the design's error-code section) and must be
+	// updated with it.
+	canonical := []string{
+		"ambiguous", "attempt_ceiling_exhausted", "budget_exceeded",
+		"capability_unavailable", "credential_expired", "deadline_exceeded",
+		"empty_output", "identity_mismatch", "no_final_call", "parse",
+		"policy_denied", "provider_error", "quota_exhausted", "refused",
+		"regex_timeout", "retry_quota_exhausted", "rung_misconfigured",
+		"schema_rejected", "truncated", "validation",
+	}
+	for _, code := range canonical {
+		if !found[code] {
+			t.Errorf("the failure-code table is missing %q", code)
+		}
+	}
+	for code := range found {
+		if !contains(canonical, code) {
+			t.Errorf("the failure-code table has an unexpected code %q", code)
+		}
+	}
+}
+
+// The webhook page is hand-written, so pin it to the contract's webhooks
+// section: event names, signature headers and the default attempt count.
+func TestWebhookDocsMatchTheContract(t *testing.T) {
+	doc := mustLoad(t)
+	pages := generatePages(t)
+	if !strings.Contains(pages["schemas.md"], "{: #schema-WebhookEvent }") {
+		t.Error("the webhook payload schema is not rendered")
+	}
+	data, err := os.ReadFile(filepath.Join(docsRoot, "docs/concepts/webhooks.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+
+	webhook := doc.Webhooks["callEvent"]
+	if webhook == nil || webhook.Post == nil {
+		t.Fatal("the contract has no callEvent webhook operation")
+	}
+	event := doc.Components.Schemas["WebhookEvent"]
+	if event == nil || event.Properties == nil || event.Properties.Map["type"] == nil {
+		t.Fatal("the contract has no WebhookEvent.type enum")
+	}
+	for _, value := range event.Properties.Map["type"].OpenEnum {
+		name, _ := value.(string)
+		if !strings.Contains(text, name) {
+			t.Errorf("webhooks.md does not document event %q", name)
+		}
+	}
+	for _, p := range webhook.Post.Parameters {
+		if !strings.Contains(text, p.Name) {
+			t.Errorf("webhooks.md does not document header %q", p.Name)
+		}
+	}
+	matches := regexp.MustCompile(`(\d+) by default`).FindStringSubmatch(webhook.Post.Description)
+	if matches == nil {
+		t.Fatal("the contract no longer states the default attempt count")
+	}
+	if !strings.Contains(text, matches[1]) {
+		t.Errorf("webhooks.md does not document the default attempt count %s", matches[1])
+	}
+	for _, internal := range []string{"caller_rules", "replica", "subscribe"} {
+		if strings.Contains(text, internal) {
+			t.Errorf("webhooks.md exposes %q", internal)
+		}
+	}
+}
+
+// The built site must not render the theme's source component, whose script
+// fetches release and counter data from api.github.com.
+func TestDocsSourcePartialDropsThirdPartyCounters(t *testing.T) {
+	partial, err := os.ReadFile(filepath.Join(docsRoot, "overrides/partials/source.html"))
+	if err != nil {
+		t.Fatalf("read the source partial: %v", err)
+	}
+	if strings.Contains(string(partial), `data-md-component="source"`) {
+		t.Error("the source partial still renders the component that fetches api.github.com")
+	}
+	if !strings.Contains(string(partial), "config.repo_url") {
+		t.Error("the source partial no longer links the repository")
+	}
+	mkdocs, err := os.ReadFile(filepath.Join(docsRoot, "mkdocs.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mkdocs), "custom_dir: overrides") {
+		t.Error("mkdocs.yml does not load the overrides directory")
+	}
+}
+
+// section returns the Markdown from an anchored heading to the next heading.
+func section(page, anchor string) string {
+	start := strings.Index(page, "{: #"+anchor+" }")
+	if start < 0 {
+		return ""
+	}
+	rest := page[start:]
+	for _, marker := range []string{"\n## ", "\n### "} {
+		if end := strings.Index(rest, marker); end >= 0 {
+			rest = rest[:end]
+		}
+	}
+	return rest
+}

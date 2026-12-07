@@ -27,6 +27,13 @@ import "github.com/steadfast-ly/gearbox-sdk/api"
 fmt.Println(api.Title(), api.APIVersion())
 ```
 
+## The generated API reference
+
+The site's [API reference](api/index.md) is rendered from this document by
+`tools/docsgen` when the site is built. The pages are not committed: the
+contract is the source, and `just docsgen-check` fails if any Caller
+operation, schema or problem type is missing from the generated output.
+
 ## The document itself
 
 | Property | Value |

@@ -135,6 +135,7 @@ func (e CacheMarkerTtl) Valid() bool {
 // Defines values for CallFlag.
 const (
 	CallFlagContextPromoted     CallFlag = "context_promoted"
+	CallFlagCostDivergence      CallFlag = "cost_divergence"
 	CallFlagCostOverReservation CallFlag = "cost_over_reservation"
 	CallFlagDegradedRung        CallFlag = "degraded_rung"
 	CallFlagIdentityUnverified  CallFlag = "identity_unverified"
@@ -144,6 +145,8 @@ const (
 func (e CallFlag) Valid() bool {
 	switch e {
 	case CallFlagContextPromoted:
+		return true
+	case CallFlagCostDivergence:
 		return true
 	case CallFlagCostOverReservation:
 		return true
@@ -757,10 +760,13 @@ type Call struct {
 
 	// Flags What the Call degraded. `degraded_rung` marks a capability skip of
 	// the Rung that would have been dispatched first, or a supplied
-	// credential's rejection that fell the Call over; `context_promoted`
-	// marks a prompt the Caller's opt-in moved to a larger-context Rung;
-	// `identity_unverified` marks a Call dispatched on a supplied
-	// credential whose identity no source could establish.
+	// credential's rejection that fell the Call over;
+	// `cost_over_reservation` marks an Attempt that charged more than its
+	// reservation; `cost_divergence` marks a charge Gearbox computed that
+	// differs from the provider's reported cost beyond tolerance;
+	// `context_promoted` marks a prompt the Caller's opt-in moved to a
+	// larger-context Rung; `identity_unverified` marks a Call dispatched on
+	// a supplied credential whose identity no source could establish.
 	// OPEN: values are added, never removed.
 	Flags []CallFlag `json:"flags"`
 
@@ -1788,7 +1794,8 @@ type AcceptCallParams struct {
 	// structured-field dictionary whose keys are provider names and whose
 	// values are strings with a required `type` parameter — `api-key`,
 	// `bedrock-short-term` or `federated`. A Call must carry one for every Rung
-	// it could dispatch, fallbacks included, and one the provider does not
+	// it could dispatch, fallbacks included, whose provider the Caller holds
+	// no instance credential for; one the provider does not
 	// accept is `400 request_invalid`. The header is capped by the Instance's
 	// credential-header limit (16 KiB by default; `413
 	// credential_header_too_large`) and is never logged, echoed or stored in

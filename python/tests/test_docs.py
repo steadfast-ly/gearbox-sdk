@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from pathlib import Path
 
 import httpx
 
@@ -99,11 +100,11 @@ def handler(request: httpx.Request) -> httpx.Response:
     raise AssertionError(f"unexpected guide request: {request.method} {path}")
 
 
-def test_python_guide_snippets_run() -> None:
-    guide = ROOT / "docs" / "guides" / "python.md"
+def run_guide(guide: Path) -> None:
+    """Execute every Python block of a guide, in order, against the mock API."""
     markdown = guide.read_text(encoding="utf-8")
     blocks = re.findall(r"```python\n(.*?)```", markdown, re.S)
-    assert blocks, "the Python guide has no executable snippets"
+    assert blocks, f"{guide.name} has no executable snippets"
 
     sync_client = make_client(handler)
     async_client = make_async_client(handler)
@@ -129,3 +130,11 @@ def test_python_guide_snippets_run() -> None:
     finally:
         sync_client.close()
         run(async_client.close())
+
+
+def test_python_guide_snippets_run() -> None:
+    run_guide(ROOT / "docs" / "guides" / "python.md")
+
+
+def test_adopting_guide_snippets_run() -> None:
+    run_guide(ROOT / "docs" / "guides" / "adopting.md")

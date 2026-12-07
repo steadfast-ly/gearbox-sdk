@@ -21,16 +21,20 @@ GEN_DIR      := "internal/gen"
 GEN_FILE     := "internal/gen/client.gen.go"
 PYGEN_REQ    := "tools/pygen/requirements.txt"
 PYGEN_DIR    := "python/src/gearbox/_gen"
+# Generated at docs-build time and never committed: the spec is the source, so
+# a reference page that disagrees with it cannot exist.
+DOCS_REF     := "docs/reference/api"
 
 # List the available recipes
 default:
     @just --list
 
 # Everything CI runs.
-# Format check, vet, the spec contract test, the generated-client gate, the race
-# suite, the exported-API golden, the build, the licence sync, the Python
-# lint/type/test/floor/build gates, and the script tests.
-check: fmt-check vet spec-check check-generated api-check test build license-check python-check scripts-test
+# Format check, vet, the spec contract test, the generated-client gate, the
+# API-reference completeness test, the race suite, the exported-API golden, the
+# build, the licence sync, the Python lint/type/test/floor/build gates, and the
+# script tests.
+check: fmt-check vet spec-check check-generated docsgen-check api-check test build license-check python-check scripts-test
 
 build:
     {{ GO }} build ./...
@@ -203,14 +207,30 @@ scripts-test:
     scripts/test-spec-sync-publish-check.sh
     scripts/test-pypi-plan.sh
 
+# Render the API reference from the vendored contract into the site source.
+# The output is gitignored: `docs-build` and `docs-serve` regenerate it, so a
+# stale copy can never be served.
+docsgen:
+    {{ GO }} run ./tools/docsgen -spec {{ SPEC }} -out {{ DOCS_REF }}
+
+# Prove the generator covers every operation, schema and problem type, that
+# every link resolves, and that the output is deterministic.
+docsgen-check:
+    {{ GO }} test -count=1 ./tools/docsgen
+
 # Build the docs site exactly as CI does.
 docs: docs-build
 
-docs-build:
+docs-build: docsgen
     uvx --with-requirements {{ DOCS_REQ }} mkdocs build --strict
 
-docs-serve:
+docs-serve: docsgen
     uvx --with-requirements {{ DOCS_REQ }} mkdocs serve
+
+# Fail when the built site renders the theme's source component, whose script
+# fetches repository counters from api.github.com.
+docs-assets-check:
+    scripts/docs-assets-check.sh site
 
 # ---------------------------------------------------------------------------
 # Release

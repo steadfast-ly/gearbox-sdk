@@ -115,10 +115,17 @@ class CallState(OpenEnum):
 
 class CallFlag(OpenEnum):
     _KNOWN_VALUES = frozenset(
-        {"degraded_rung", "cost_over_reservation", "context_promoted", "identity_unverified"}
+        {
+            "degraded_rung",
+            "cost_over_reservation",
+            "cost_divergence",
+            "context_promoted",
+            "identity_unverified",
+        }
     )
     DEGRADED_RUNG: ClassVar[CallFlag]
     COST_OVER_RESERVATION: ClassVar[CallFlag]
+    COST_DIVERGENCE: ClassVar[CallFlag]
     CONTEXT_PROMOTED: ClassVar[CallFlag]
     IDENTITY_UNVERIFIED: ClassVar[CallFlag]
 

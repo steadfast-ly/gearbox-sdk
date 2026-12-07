@@ -94,6 +94,7 @@ const (
 	CacheMarkerTtlN1h                     = gen.CacheMarkerTtlN1h
 	CacheMarkerTtlN5m                     = gen.CacheMarkerTtlN5m
 	CallFlagContextPromoted               = gen.CallFlagContextPromoted
+	CallFlagCostDivergence                = gen.CallFlagCostDivergence
 	CallFlagCostOverReservation           = gen.CallFlagCostOverReservation
 	CallFlagDegradedRung                  = gen.CallFlagDegradedRung
 	CallFlagIdentityUnverified            = gen.CallFlagIdentityUnverified

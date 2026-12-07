@@ -5,6 +5,9 @@ edit_uri: ""
 
 theme:
   name: material
+  # The local override drops the theme's source component, whose script
+  # fetches repository counters from api.github.com.
+  custom_dir: overrides
   # No third-party runtime assets: the bundled icon set and the local search
   # index only, never Google Fonts or a CDN. `font: false` disables the theme's
   # default web-font request.
@@ -48,10 +51,34 @@ nav:
   - Home: index.md
   - Concepts:
       - The API contract: concepts/contract.md
+      - Callers and authentication: concepts/callers.md
+      - Calls and their states: concepts/calls.md
+      - Sync and async: concepts/delivery.md
+      - Sessions and cancel: concepts/sessions.md
+      - Webhooks: concepts/webhooks.md
+      - Model references and fallback: concepts/models.md
+      - Idempotency and replay: concepts/idempotency.md
+      - Structured output and validity: concepts/structured-output.md
+      - Tools and forced tools: concepts/tools.md
+      - Supplied credentials and identity: concepts/credentials.md
+      - Costs, usage and caps: concepts/costs.md
+      - Errors and problem types: concepts/errors.md
+      - Open enums: concepts/open-enums.md
+      - Retention: concepts/retention.md
       - Versioning: concepts/versioning.md
   - Guides:
       - Installing: guides/installing.md
+      - Adopting Gearbox: guides/adopting.md
       - Go client: guides/go.md
       - Python client: guides/python.md
   - Reference:
       - The OpenAPI document: reference/spec.md
+      - API reference:
+          - Overview: reference/api/index.md
+          - Calls: reference/api/calls.md
+          - Sessions: reference/api/sessions.md
+          - Usage: reference/api/usage.md
+          - Aliases: reference/api/aliases.md
+          - Credentials: reference/api/credentials.md
+          - Schemas: reference/api/schemas.md
+          - Problem types: reference/api/problems.md
