@@ -1,0 +1,138 @@
+# Spec sync, part 1: prepare. SECRET-FREE, deliberately.
+#
+# WHY TWO WORKFLOWS:
+#   A push event runs the workflow file from the pushed commit, and the push
+#   credential chooses that commit's parent -- so a branch based on an older
+#   commit runs an older copy of this file. Any guard written here can therefore
+#   be bypassed by choosing which copy runs. This file is the untrusted half: it
+#   holds no secret, has no write permission, and only validates the branch,
+#   copies in api/openapi.yaml, and produces an artifact. The credentialed half
+#   is spec-sync-publish.yaml, which runs the default branch's definition after
+#   this workflow finishes and re-checks everything itself.
+#
+# WHAT IT DOES:
+#   Checks the ref shape and branch shape, copies ONLY api/openapi.yaml from the
+#   pushed commit onto a checkout of main at a recorded base SHA, runs main's
+#   `just generate` and `just provenance`, and uploads the changed files plus
+#   the metadata publish needs. The gate is the input contract and generation
+#   only: a spec that breaks handwritten client code is for the PR's CI to
+#   judge, not this job.
+#
+# WHEN IT SKIPS:
+#   A branch the bot does not expect -- more than one commit, a maintainer's tip,
+#   an unlisted path, an empty message -- exits SUCCESS with a notice and
+#   uploads nothing, so publish does nothing. That is the maintainer fix path:
+#   push the fix to the spec-sync branch, let PR CI judge it, squash-merge.
+#   Nothing here refuses: this workflow holds no credential, so a branch based
+#   on an older main is simply regenerated on the current one.
+
+name: Spec sync (prepare)
+
+on:
+  push:
+    branches: ['spec-sync/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spec-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch main and the pushed branch
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: git fetch --no-tags origin main "refs/heads/${REF_NAME}"
+
+      - name: Validate the pushed branch
+        id: prepare
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: scripts/spec-sync-prepare.sh "$REF_NAME" "$HEAD_SHA"
+
+      # The only file taken from the branch. Everything else is main's.
+      - name: Copy in the incoming contract
+        if: steps.prepare.outputs.proceed == 'true'
+        env:
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          rm -f api/openapi.yaml
+          git show "${HEAD_SHA}:api/openapi.yaml" > api/openapi.yaml
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: steps.prepare.outputs.proceed == 'true'
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
+        if: steps.prepare.outputs.proceed == 'true'
+
+      # `just generate` validates the input contract (dialect and the
+      # operations the clients use) and runs the generator. It does NOT run
+      # `just check`: the provenance record is rewritten next, and a spec that
+      # breaks handwritten client code is the PR's CI to catch.
+      - name: Regenerate the clients
+        if: steps.prepare.outputs.proceed == 'true'
+        run: just generate
+
+      - name: Record the new provenance
+        if: steps.prepare.outputs.proceed == 'true'
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          date="$(git log -1 --format=%cs "$HEAD_SHA")"
+          just provenance "$VERSION" "$date"
+
+      # Only changed files, plus the metadata publish re-checks and uses. The
+      # body is carried verbatim: a message carrying a skip-CI directive never
+      # gets this far (the validator skips it), and publish refuses it again.
+      - name: Collect the result
+        if: steps.prepare.outputs.proceed == 'true'
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_SHA: ${{ steps.prepare.outputs.base_sha }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+          OUT: ${{ runner.temp }}/sync-out
+        run: |
+          set -euo pipefail
+          rm -rf "$OUT" && mkdir -p "$OUT"
+          git add -A
+          while IFS= read -r -d '' path; do
+            mkdir -p "$OUT/$(dirname "$path")"
+            cp "$path" "$OUT/$path"
+            printf '%s\n' "$path" >> "$OUT/manifest.txt"
+          done < <(git diff --cached --name-only -z)
+          printf '%s\n' "$BASE_SHA" > "$OUT/base_sha"
+          printf '%s\n' "$HEAD_SHA" > "$OUT/head_sha"
+          printf '%s\n' "$REF_NAME" > "$OUT/ref"
+          printf '%s\n' "$VERSION" > "$OUT/version"
+          git log -1 --format=%b "$HEAD_SHA" > "$OUT/commit-body.txt"
+          git log -1 --format='%an <%ae>' "$HEAD_SHA" > "$OUT/commit-author.txt"
+          # Full ISO for the commit's GIT_*_DATE; the provenance step above uses
+          # the short form, and both survive the re-trigger unchanged.
+          git log -1 --format=%cI "$HEAD_SHA" > "$OUT/source-date.txt"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: steps.prepare.outputs.proceed == 'true'
+        with:
+          name: spec-sync
+          path: ${{ runner.temp }}/sync-out
+          if-no-files-found: error

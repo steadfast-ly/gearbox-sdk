@@ -1,0 +1,7 @@
+# The docs toolchain, pinned exactly: CI, the justfile and a local venv all
+# install this file, so a release of the theme, of mkdocs (which emits every
+# --strict warning) or of the extensions cannot change rendering or validation
+# behaviour between them. Renovate owns the bumps.
+mkdocs==1.6.1
+mkdocs-material==9.7.7
+pymdown-extensions==13.1.2

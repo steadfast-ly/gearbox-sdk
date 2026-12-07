@@ -1,0 +1,6 @@
+# Paths a spec-sync publish may write. The clients' generated files are added
+# here with the slice that generates them. Comments are inert: both workflows
+# match whole lines.
+api/openapi.yaml
+api/README.md
+gearbox/client.gen.go

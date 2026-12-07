@@ -1,0 +1,35 @@
+[build-system]
+# Pinned exactly: the wheel's bytes depend on the backend version, and a release
+# re-run must rebuild the same bytes to compare digests against PyPI. Renovate
+# owns the bump.
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "steadfast-gearbox"
+version = "0.1.0"
+description = "Python client and pydantic-ai model adapter for Gearbox."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["gearbox", "llm", "gateway", "pydantic-ai"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/steadfast-ly/gearbox-sdk"
+Documentation = "https://steadfast-ly.github.io/gearbox-sdk/"
+Repository = "https://github.com/steadfast-ly/gearbox-sdk"
+Releases = "https://github.com/steadfast-ly/gearbox-sdk/releases"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gearbox"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/gearbox", "README.md"]

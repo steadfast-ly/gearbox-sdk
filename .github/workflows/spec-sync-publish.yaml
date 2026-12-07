@@ -1,0 +1,197 @@
+# Spec sync, part 2: publish. The credentialed half.
+#
+# `workflow_run` runs THIS file from the default branch, not from the pushed
+# commit, so a push credential cannot choose which version of it executes. It
+# holds the only write credential in the flow and runs no repository code from
+# the branch.
+#
+# NOTHING FROM PREPARE IS TRUSTED:
+#   The artifact is data. scripts/spec-sync-publish-check.sh re-derives the
+#   branch and head SHA from the triggering run, re-checks every path against
+#   the allowlist (no `..`, no absolute paths, regular files only), and refuses
+#   if origin/main has moved past the artifact's base -- the artifact is never
+#   applied onto a newer main.
+#
+# THE COMMIT:
+#   Authored and committed by the bot with a generated subject, so a skip-CI
+#   directive or a spoofed identity cannot ride in. The incoming body is carried
+#   only when it carries no skip-CI directive, and the incoming author is a
+#   trailer. Both dates are the source commit's, so the re-triggered run derives
+#   the same provenance date and converges.
+
+name: Spec sync (publish)
+
+on:
+  workflow_run:
+    workflows: ["Spec sync (prepare)"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spec-sync-publish-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' }}
+    runs-on: ubuntu-latest
+    # The App credentials are ENVIRONMENT secrets of `spec-sync`, whose
+    # deployment policy allows only `main`. A push-triggered run -- including
+    # any historical version of one replayed by the push credential -- is not a
+    # deployment from `main`, so it cannot read them.
+    environment:
+      name: spec-sync
+    permissions:
+      contents: read
+      actions: read # download the prepare run's artifact
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch main
+        run: git fetch --no-tags origin main
+
+      - name: Download the prepared artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: spec-sync
+          path: ${{ runner.temp }}/sync-out
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Nothing to publish
+        if: steps.download.outcome != 'success'
+        run: echo "::notice::prepare uploaded no artifact; nothing to publish"
+
+      - name: Verify the artifact
+        id: verify
+        if: steps.download.outcome == 'success'
+        env:
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          OUT: ${{ runner.temp }}/sync-out
+        run: scripts/spec-sync-publish-check.sh "$BRANCH" "$HEAD_SHA" "$OUT"
+
+      - name: Apply the artifact onto the recorded base
+        id: apply
+        if: steps.download.outcome == 'success'
+        env:
+          OUT: ${{ runner.temp }}/sync-out
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          git checkout --detach "$(cat "$OUT/base_sha")"
+          while IFS= read -r path; do
+            mkdir -p "$(dirname "$path")"
+            cp "$OUT/$path" "$path"
+            git add -- "$path"
+          done < "$OUT/manifest.txt"
+
+          # The push that started this run is the branch's current tip. If it
+          # already carries exactly this content, this is our own re-trigger and
+          # must converge instead of pushing another commit.
+          git fetch --no-tags origin "refs/heads/${BRANCH}"
+          if git diff --quiet --cached FETCH_HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Commit
+        if: steps.apply.outputs.changed == 'true'
+        env:
+          OUT: ${{ runner.temp }}/sync-out
+        run: |
+          set -euo pipefail
+          version="$(cat "$OUT/version")"
+          body="$(cat "$OUT/commit-body.txt")"
+          author="$(cat "$OUT/commit-author.txt")"
+          date="$(cat "$OUT/source-date.txt")"
+          {
+            printf 'chore(spec): sync api/openapi.yaml from gearbox %s\n' "$version"
+            if [[ -n "${body//[[:space:]]/}" ]]; then
+              printf '\n%s\n' "$body"
+            fi
+            printf '\nCo-authored-by: %s\n' "$author"
+            printf 'Synced-from: %s\n' "$(cat "$OUT/head_sha")"
+          } > "$OUT/message.txt"
+          GIT_AUTHOR_DATE="$date" GIT_COMMITTER_DATE="$date" \
+          git -c user.name="gearbox-release[bot]" \
+              -c user.email="gearbox-release@users.noreply.github.com" \
+              commit -F "$OUT/message.txt"
+
+      # Minted only here, after every artifact path has been verified. This App
+      # has Contents and Pull requests write only -- never the Renovate App's
+      # Workflows write, which a compromised spec push could otherwise use to
+      # edit .github/workflows/.
+      - name: Mint the spec-sync App token
+        id: app-token
+        if: steps.download.outcome == 'success'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          app-id: ${{ secrets.SPEC_SYNC_APP_ID }}
+          private-key: ${{ secrets.SPEC_SYNC_APP_PRIVATE_KEY }}
+
+      - name: Push the spec-sync branch
+        if: steps.apply.outputs.changed == 'true'
+        env:
+          TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          # The token travels in git's config environment, never in argv: an
+          # extraheader on the command line is readable from /proc by anything
+          # else on the runner.
+          header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.extraheader
+          export GIT_CONFIG_VALUE_0="$header"
+          git push --force-with-lease="refs/heads/${BRANCH}:${TRIGGER_SHA}" \
+            origin "HEAD:refs/heads/${BRANCH}"
+
+      - name: Open or update the PR
+        if: steps.download.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          OUT: ${{ runner.temp }}/sync-out
+        run: |
+          set -euo pipefail
+          version="${BRANCH#spec-sync/}"
+          # The Gearbox commit, not the bot's: on the re-triggered run the
+          # artifact head is our own commit, and the source SHA is the
+          # Synced-from trailer it carries.
+          source_sha="$(cat "$OUT/head_sha")"
+          trailer="$(git log -1 --format=%B FETCH_HEAD 2>/dev/null | sed -n 's/^Synced-from: //p' | head -n1 || true)"
+          if [[ -n "$trailer" ]]; then source_sha="$trailer"; fi
+          body="$(cat <<BODY
+          Syncs \`api/openapi.yaml\`, refreshes its provenance record in
+          \`api/README.md\`, and regenerates the clients, so all of it lands in the
+          same commit. The regenerate-and-diff gate that enforces this in CI
+          lands with the generated client.
+
+          The spec was validated and regenerated from \`main\`'s code, not from
+          this branch: only \`api/openapi.yaml\` is taken from it.
+
+          Synced from commit \`${source_sha}\`.
+          BODY
+          )"
+          number="$(gh pr list --head "$BRANCH" --json number --jq '.[0].number // empty')"
+          if [[ -n "$number" ]]; then
+            gh pr edit "$number" --body "$body"
+            echo "Updated PR #${number}."
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore(spec): sync api/openapi.yaml + clients from gearbox ${version}" \
+              --body "$body"
+          fi

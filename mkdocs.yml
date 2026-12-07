@@ -1,0 +1,55 @@
+site_name: Gearbox SDK
+site_url: https://steadfast-ly.github.io/gearbox-sdk/
+repo_url: https://github.com/steadfast-ly/gearbox-sdk
+edit_uri: ""
+
+theme:
+  name: material
+  # No third-party runtime assets: the bundled icon set and the local search
+  # index only, never Google Fonts or a CDN. `font: false` disables the theme's
+  # default web-font request.
+  font: false
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - content.code.copy
+    - search.highlight
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - tables
+  - toc:
+      permalink: true
+
+validation:
+  nav:
+    omitted_files: ignore
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+nav:
+  - Home: index.md
+  - Concepts:
+      - The API contract: concepts/contract.md
+      - Versioning: concepts/versioning.md
+  - Guides:
+      - Installing: guides/installing.md
+  - Reference:
+      - The OpenAPI document: reference/spec.md
