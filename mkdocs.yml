@@ -52,5 +52,6 @@ nav:
   - Guides:
       - Installing: guides/installing.md
       - Go client: guides/go.md
+      - Python client: guides/python.md
   - Reference:
       - The OpenAPI document: reference/spec.md

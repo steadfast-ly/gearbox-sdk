@@ -24,7 +24,13 @@ pip install steadfast-gearbox
 import gearbox
 ```
 
-Python 3.11 or newer.
+Python 3.11 or newer. The pydantic-ai `Model` adapter is an optional extra:
+
+```sh
+pip install 'steadfast-gearbox[pydantic-ai]'
+```
+
+See [the Python guide](python.md).
 
 ## Checking the contract version
 

@@ -7,14 +7,16 @@ gateway that runs each Call -- one model request -- as a durable job.
 | --- | --- |
 | Go | `go get github.com/steadfast-ly/gearbox-sdk` |
 | Python | `pip install steadfast-gearbox` (import `gearbox`) |
+| Python + pydantic-ai | `pip install 'steadfast-gearbox[pydantic-ai]'` |
 
 Documentation: **https://steadfast-ly.github.io/gearbox-sdk/**
 
 ## Status
 
-The OpenAPI contract is vendored at [`api/openapi.yaml`](api/README.md) and the
-Go client is generated from it into `internal/gen` and wrapped by the
-`gearbox` package. The Python client ships in the first tagged release.
+The OpenAPI contract is vendored at [`api/openapi.yaml`](api/README.md). The Go
+client is generated from it into `internal/gen` and wrapped by the `gearbox`
+package; the Python models are generated into `python/src/gearbox/_gen` and
+wrapped by the `gearbox` package, with a pydantic-ai `Model` adapter.
 
 ## Layout
 
@@ -23,7 +25,8 @@ Go client is generated from it into `internal/gen` and wrapped by the
 | `api/` | The vendored OpenAPI 3.1 contract, its provenance (`api/README.md`), and the `api` Go package that embeds it. |
 | `gearbox/` | The Go client: auth, idempotency, credentials, sync/async, Session cancel and the re-exported schema types. |
 | `internal/gen/` | Generated from `api/openapi.yaml` by `just generate`; never hand-edited. |
-| `python/` | The `steadfast-gearbox` distribution (import `gearbox`). |
+| `python/` | The `steadfast-gearbox` distribution (import `gearbox`): the plain sync/async client and the pydantic-ai adapter. |
+| `testdata/` | Vectors shared by the Go and Python tests (the RFC 9651 credential header). |
 | `docs/` | The mkdocs-material site; `docs/requirements.txt` pins its toolchain. |
 | `tools/` | Build-time tools; `provenance` writes `api/README.md` for a vendored copy and `specprep` prepares the contract for the generator. Nothing here is a runtime dependency. |
 | `scripts/` | The workflows' decision logic as shell: the spec-sync branch validator, the publish-side artifact checker and the PyPI upload plan, each replayed against fixtures by `just check`. |
@@ -46,7 +49,8 @@ Go client is generated from it into `internal/gen` and wrapped by the
   golden deliberately.
 - **`python/` is a distribution root of its own.** Its build metadata and source
   tree stay out of the Go module's way, and the directory name is what
-  `python -m build python/` expects.
+  `python -m build python/` expects. Its models are generated from the same
+  contract as the Go client and gated by `just check-generated`.
 - **`docs/` and `tools/`** keep the site and its build-time tools out of both
   packages.
 
@@ -56,13 +60,15 @@ Go client is generated from it into `internal/gen` and wrapped by the
 just                    # list recipes
 just check              # fmt-check, vet, the spec contract test, the
                         # generated-client gate, the exported-API golden, the
-                        # race suite, build, licence sync, and the Python
-                        # build/import check
+                        # race suite, build, licence sync, the Python
+                        # lint/type/test/floor/build gates, and the script tests
 just tools              # install the pinned oapi-codegen
-just generate           # regenerate internal/gen from api/openapi.yaml
-just check-generated    # fail when internal/gen and the contract disagree
+just generate           # regenerate both clients from api/openapi.yaml
+just check-generated    # fail when either generated client and the contract disagree
 just api-check          # fail when the exported API differs from its golden
 just api-golden         # rewrite the exported-API golden after a public change
+just python-test        # pytest on the installed package
+just python-floor       # the same suite on Python 3.11
 just provenance v0.1.0  # rewrite api/README.md for a vendored copy
 just docs-build         # mkdocs build --strict
 just docs-serve         # live preview
@@ -71,7 +77,8 @@ just docs-serve         # live preview
 `just check` is exactly what CI runs, and needs Go, `just`, `uv` and the pinned
 generator (`just tools`). The contract test fails when `api/openapi.yaml` is
 missing, is not OpenAPI 3.1, drops an operation the clients use, or disagrees
-with its provenance record.
+with its provenance record. The Python gates pin ruff, mypy, pytest and the
+pydantic-ai release in `python/pyproject.toml`.
 
 ## Versioning
 

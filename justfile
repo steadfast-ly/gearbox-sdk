@@ -19,6 +19,8 @@ OAPI_VERSION := "v2.8.0"
 SPEC         := "api/openapi.yaml"
 GEN_DIR      := "internal/gen"
 GEN_FILE     := "internal/gen/client.gen.go"
+PYGEN_REQ    := "tools/pygen/requirements.txt"
+PYGEN_DIR    := "python/src/gearbox/_gen"
 
 # List the available recipes
 default:
@@ -26,8 +28,8 @@ default:
 
 # Everything CI runs.
 # Format check, vet, the spec contract test, the generated-client gate, the race
-# suite, the build, the licence sync, the Python build/import check, and the
-# script tests.
+# suite, the exported-API golden, the build, the licence sync, the Python
+# lint/type/test/floor/build gates, and the script tests.
 check: fmt-check vet spec-check check-generated api-check test build license-check python-check scripts-test
 
 build:
@@ -87,9 +89,10 @@ check-codegen-version:
         exit 1
     fi
 
-# Regenerate internal/gen from the vendored spec. specprep rewrites the two
+# Regenerate both clients from the vendored spec. specprep rewrites the two
 # shapes oapi-codegen cannot type from this document as it is; the vendored
-# file is never edited.
+# file is never edited. The Python generator is a small checked-in tool; ruff
+# formats its output so the committed bytes do not depend on the author.
 generate: spec-contract check-codegen-version
     #!/usr/bin/env bash
     set -euo pipefail
@@ -98,6 +101,8 @@ generate: spec-contract check-codegen-version
     {{ GO }} run ./tools/specprep -in {{ SPEC }} -out "$tmp/openapi.yaml"
     (cd {{ GEN_DIR }} && "{{ OAPI_CODEGEN }}" --config oapi-codegen.yaml "$tmp/openapi.yaml")
     gofmt -w {{ GEN_FILE }}
+    uv run --quiet --with-requirements {{ PYGEN_REQ }} python tools/pygen/generate.py --spec {{ SPEC }} --out {{ PYGEN_DIR }}
+    uv run --quiet --directory python ruff format --quiet "$PWD/{{ PYGEN_DIR }}"
 
 # The gate. Regenerates into a scratch tree and diffs; a mismatch means either
 # the spec was revendored without regenerating, or the generated file was
@@ -119,7 +124,17 @@ check-generated: check-codegen-version
         head -60 "$tmp/drift.diff"
         exit 1
     fi
-    echo "generated client matches {{ SPEC }}"
+    uv run --quiet --with-requirements {{ PYGEN_REQ }} python tools/pygen/generate.py --spec {{ SPEC }} --out "$tmp/py"
+    uv run --quiet --directory python ruff format --quiet --config pyproject.toml "$tmp/py"
+    for file in models.py problems.py __init__.py; do
+        if ! diff -u "{{ PYGEN_DIR }}/$file" "$tmp/py/$file" > "$tmp/py-$file.diff"; then
+            echo "ERROR: {{ PYGEN_DIR }}/$file does not match {{ SPEC }}." >&2
+            echo "       Run 'just generate' and commit the result." >&2
+            head -60 "$tmp/py-$file.diff"
+            exit 1
+        fi
+    done
+    echo "generated Go and Python clients match {{ SPEC }}"
 
 # Rewrite the exported-API golden. Run this deliberately after a public change.
 api-golden:
@@ -151,9 +166,9 @@ provenance revision date:
 license-check:
     cmp -s LICENSE python/LICENSE || { echo "python/LICENSE differs from LICENSE" >&2; exit 1; }
 
-# The Python package must build, install, and report the version its metadata
-# declares. PyPI versions are immutable, so this must fail here, not there.
-python-check:
+# The Python gates: ruff (format and lint), mypy strict on the package, pytest
+# on the default interpreter and on the 3.11 floor, then a wheel build/import.
+python-check: python-lint python-types python-test python-floor
     #!/usr/bin/env bash
     set -euo pipefail
     declared="$("{{ PYTHON }}" -c 'import tomllib; print(tomllib.load(open("python/pyproject.toml", "rb"))["project"]["version"])')"
@@ -168,6 +183,19 @@ python-check:
         exit 1
     fi
     echo "python package $got builds, imports, and matches its metadata"
+
+python-lint:
+    uv run --quiet --directory python ruff format --check src tests
+    uv run --quiet --directory python ruff check src tests
+
+python-types:
+    uv run --quiet --directory python mypy src/gearbox tests/typecheck_public.py
+
+python-test:
+    uv run --quiet --directory python pytest
+
+python-floor:
+    uv run --quiet --directory python --python 3.11 pytest
 
 # The spec-sync and PyPI decision logic, replayed against fixtures.
 scripts-test:

@@ -21,6 +21,25 @@ classifiers = [
   "Programming Language :: Python :: 3 :: Only",
   "Typing :: Typed",
 ]
+dependencies = [
+  "httpx>=0.27,<1",
+  "pydantic>=2.9,<3",
+]
+
+[project.optional-dependencies]
+# Pinned exactly: the adapter uses Model._get_instruction_parts, a private
+# helper whose removal would break instruction mapping. A minor release may
+# change it or the Model ABC. Renovate owns the bump.
+pydantic-ai = ["pydantic-ai==2.79.0"]
+
+[dependency-groups]
+dev = [
+  "mypy==2.4.1",
+  "pydantic-ai==2.79.0",
+  "pytest==9.2.0",
+  "pyyaml==6.0.4",
+  "ruff==0.17.6",
+]
 
 [project.urls]
 Homepage = "https://github.com/steadfast-ly/gearbox-sdk"
@@ -33,3 +52,29 @@ packages = ["src/gearbox"]
 
 [tool.hatch.build.targets.sdist]
 include = ["src/gearbox", "README.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+packages = ["gearbox"]
+mypy_path = "src"
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true

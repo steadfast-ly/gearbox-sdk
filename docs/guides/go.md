@@ -261,7 +261,9 @@ fmt.Println(result.Cancelled, result.More)
 ```
 
 `gearbox.WithMaxPages` bounds the loop. Reaching the bound returns the partial
-result and `gearbox.ErrCancelSessionIncomplete`; call again to continue.
+result and `gearbox.ErrCancelSessionIncomplete`; call again to continue. The
+Python client raises `CancelSessionIncompleteError` instead, with the same
+partial result on `.result`.
 `SessionCancel.Calls` is deduplicated by Call id, keeping the last state, so
 `len(result.Calls)` is the number of distinct Calls the loop touched.
 
