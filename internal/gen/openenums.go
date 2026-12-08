@@ -1,0 +1,127 @@
+package gen
+
+// OpenEnums names the open enum types this file gives Known and String. The
+// specprep test asserts the contract's named set equals this list, so a new
+// enum fails CI until its helpers are added.
+var OpenEnums = []string{
+	"AttemptCredentialSource",
+	"AttemptOutcome",
+	"AttemptPurpose",
+	"AttemptState",
+	"CallFlag",
+	"CallState",
+	"CallStopReason",
+	"ContentReadPart",
+	"ContentReadRole",
+	"ContentReadSource",
+	"DroppedBlockKind",
+	"ResponseBlockType",
+	"RungValidityMode",
+	"RungValidityUsedMode",
+	"WebhookEventType",
+}
+
+// The response enums are open: the server may add a value, and a value this
+// client does not know must decode and be passed through. These helpers make
+// the generated type usable without closing it. `Known` is `Valid` under the
+// name the contract uses; `String` makes the value printable.
+
+// Known reports whether the value is one the contract defines.
+func (e AttemptCredentialSource) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e AttemptCredentialSource) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e AttemptOutcome) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e AttemptOutcome) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e AttemptPurpose) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e AttemptPurpose) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e AttemptState) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e AttemptState) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e CallFlag) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e CallFlag) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e CallState) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e CallState) String() string { return string(e) }
+
+// Terminal reports whether the state is one of the contract's terminal states.
+// An unknown state is not terminal, so a wait keeps polling it.
+func (e CallState) Terminal() bool {
+	switch e {
+	case CallStateSucceeded, CallStateFailed, CallStateCancelled:
+		return true
+	}
+	return false
+}
+
+// Known reports whether the value is one the contract defines.
+func (e CallStopReason) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e CallStopReason) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e ContentReadPart) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e ContentReadPart) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e ContentReadRole) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e ContentReadRole) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e ContentReadSource) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e ContentReadSource) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e DroppedBlockKind) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e DroppedBlockKind) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e ResponseBlockType) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e ResponseBlockType) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e RungValidityMode) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e RungValidityMode) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e RungValidityUsedMode) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e RungValidityUsedMode) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e WebhookEventType) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e WebhookEventType) String() string { return string(e) }

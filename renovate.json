@@ -1,0 +1,32 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["gomod", "github-actions", "pep621", "pip_requirements"],
+  "automerge": false,
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "One PR for all non-major Go module updates. Majors deliberately fall outside the group and ride one PR each, so a breaking bump is never buried in a routine batch.",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "go-dependencies"
+    },
+    {
+      "description": "One PR for all GitHub Actions pin updates. groupSingleUpdates keeps the group's branch and title even when only one update is due.",
+      "matchManagers": ["github-actions"],
+      "groupName": "github-actions",
+      "groupSingleUpdates": true
+    },
+    {
+      "description": "One PR for Python dependency updates, covering the package's own metadata and the pinned docs toolchain.",
+      "matchManagers": ["pep621", "pip_requirements"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "python-dependencies"
+    },
+    {
+      "description": "The Go toolchain is a manual atomic edit. ci.yaml and spec-sync.yaml read go.mod through setup-go's go-version-file, so the go directive is the single source for the toolchain every job installs -- but a Renovate bump would change it without the code that needs it.",
+      "matchDepNames": ["go"],
+      "enabled": false
+    }
+  ]
+}

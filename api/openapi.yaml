@@ -1,0 +1,2808 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Gearbox API
+  version: 0.1.0
+  summary: The Caller API of a Gearbox Instance.
+  description: |
+    Gearbox accepts a Call — one model request — and runs it as a durable job.
+    This document is the contract: every endpoint, request body and response
+    here is served by the binary, and the server's own conformance test
+    validates its responses against this file.
+
+    Within `/v1` only additive changes are made. Every response enum — the Call
+    state, the flags, the problem `type` — is OPEN: a client passes a value it
+    does not know through unchanged. Those enums are documented
+    here with `x-open-enum` rather than a JSON Schema `enum` constraint, so a
+    generated client types the value as a string and a new server value never
+    breaks it.
+
+    A Call's sending identity is the authenticated identity that sent it; every
+    other identity of the same Caller reads its metadata only.
+
+    A Call's sealed result — `content`, `output`, `stop_reason`, `usage` and
+    `fragments` — stays readable for the Replay window: from the moment the Call
+    reaches a terminal state, for 24 hours by default. The Instance configures
+    the length. Past it the sending identity's read answers the metadata with
+    `result_expired`, and a webhook delivery that has not been acknowledged is
+    finalised `expired` rather than retried.
+
+    Every error is an RFC 9457 problem document with a stable `type` URI. The
+    `type` values this version can emit are listed per response under
+    `x-problem-types`.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: https://gearbox
+    description: The in-cluster listener (projected ServiceAccount tokens).
+  - url: https://gearbox.example.com
+    description: The ingress listener (static API keys).
+security:
+  - bearerAuth: []
+paths:
+  /v1/calls:
+    get:
+      operationId: listCalls
+      summary: List Calls.
+      description: |
+        The Caller's Calls in one bounded time range, newest first, filtered by
+        time, Alias or Selector, state and tag. Metadata only: content is never
+        returned here, whatever the Call's state, and a result is fetched by
+        Call id.
+
+        The page is keyset-paginated on `(created_at, id)`: `next` is an opaque
+        cursor, and a Call accepted while a client pages is never returned
+        twice. The range defaults to the last 30 days and may not exceed 90.
+
+        Reading another Caller's Calls needs a metadata grant in config: name
+        it in `caller`, and the response carries `principal` and personal tag
+        values as Instance-HMAC pseudonyms. A grant read with
+        a `tag` filter leaves out the Calls that pinned that key as personal, so
+        a pseudonym copied from a grant row never matches. A Caller with no
+        grant for the named Caller is `403 forbidden`, whether or not that
+        Caller exists.
+      parameters:
+        - name: caller
+          in: query
+          required: false
+          description: |
+            The Caller whose Calls to list. Omitted means the caller's own; any
+            other value needs a grant.
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: The inclusive lower bound, RFC 3339. Defaults to 30 days before `to`.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: The exclusive upper bound, RFC 3339. Defaults to now.
+          schema:
+            type: string
+            format: date-time
+        - name: alias
+          in: query
+          required: false
+          description: The Alias the Call was accepted with. Mutually exclusive with the Selector fields.
+          schema:
+            type: string
+        - name: family
+          in: query
+          required: false
+          description: The Selector's family. A Selector filter needs a family.
+          schema:
+            type: string
+        - name: version
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: provider
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          description: |
+            One Call state. OPEN: an unknown value matches nothing rather than
+            being refused.
+          schema:
+            type: string
+            x-open-enum: [accepted, running, waiting, succeeded, failed, cancelled]
+        - name: tag
+          in: query
+          required: false
+          description: |
+            A `key=value` tag the Call must carry. Repeat for several. On the
+            caller's own Calls a pseudonymised personal tag matches only its
+            pseudonym; a grant read with a tag filter leaves out the Calls that
+            pinned that key as personal.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: cursor
+          in: query
+          required: false
+          description: The `next` cursor of the previous page.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: The page size. Defaults to 50; a value above 200 is refused.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: One page of the Caller's Calls.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      operationId: acceptCall
+      summary: Accept a Call.
+      description: |
+        Validates the request, resolves the model against the Caller's catalog
+        at accept, checks the queue depth and the cost reservation, and writes
+        the Call, its sealed request and its job in one transaction.
+
+        `Idempotency-Key` is required and scoped per Caller. A replay never runs
+        the Call again and is never charged. It re-renders the Call from its
+        current state: the sending identity gets the result while the sealed
+        result is inside the Replay window, and the metadata with
+        `result_expired` once the window has passed; every other identity of the
+        Caller gets metadata only, never `result_expired`. A terminal Call
+        answers `200`; a running sync Call enters the wait, answering `200` if it
+        finishes inside the wait and `202` if the wait runs out; a running
+        `async` Call answers `202` at once. A key reused with a different body
+        is `409 idempotency_conflict`.
+
+        A `sync` Call waits up to `wait_seconds` for a terminal state: inside
+        the wait it answers `200` with that state, and a wait that runs out
+        answers `202` with the metadata while the Call keeps running. `async`
+        answers `202` at once. A sync Call that waits after the
+        Call was committed answers `503 unavailable` when the wait fails: the
+        problem's `call_id` and its `Location` name the accepted Call, so the
+        Caller polls or cancels it like any other.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: |
+            The key this Call is accepted under. It is scoped per Caller and
+            bound to a digest of the request body.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - $ref: '#/components/parameters/Credentials'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CallRequest'
+      responses:
+        '200':
+          description: |
+            A sync Call reached a terminal state inside its wait. `failed` is a
+            `200` here too: the Call completed and its `error` says how it
+            ended.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Call'
+        '202':
+          description: |
+            The Call was accepted, or replayed and still running. A sync wait
+            that ran out answers `202` with the metadata and the Call keeps
+            running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Call'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/calls/{id}/credentials:
+    parameters:
+      - $ref: '#/components/parameters/CallId'
+    put:
+      operationId: putCallCredential
+      summary: Replace one Call's supplied credentials.
+      description: |
+        Replaces the Call's whole supplied-credential set. The new set must
+        again cover every Rung the Call's snapshot froze, or the refusal is `422
+        credential_missing` naming the Rungs.
+
+        The replacement takes effect only between Attempts: the executor reads
+        the credentials at the start of each dispatch, so an Attempt already in
+        flight keeps the credential it began with. The Call's deadline and
+        charges are unchanged. A terminal Call is answered unchanged, and
+        another Caller's Call is `404 not_found`.
+      parameters:
+        - $ref: '#/components/parameters/CredentialsRequired'
+      responses:
+        '200':
+          description: The Call, with its credentials replaced unless it was already terminal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Call'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/credentials/{provider}:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        description: The provider the credential is for.
+        schema:
+          type: string
+          enum: [anthropic, bedrock, openai, openrouter]
+    put:
+      operationId: putCallerCredential
+      summary: Store a Caller-scoped provider credential.
+      description: |
+        Stores a sealed Caller-scoped credential used by every queued and
+        waiting Call of the Caller. It travels in the same
+        `Gearbox-Credentials` header a Call carries, with exactly one member for
+        the provider this path names.
+
+        The stored credential's TTL is its own expiry, so a credential type that
+        carries none — an API key — is refused: send it on each Call instead.
+        The Caller's config must declare the provider it supplies.
+      parameters:
+        - $ref: '#/components/parameters/CredentialsRequired'
+      responses:
+        '204':
+          description: The credential was stored.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/calls/{id}:
+    parameters:
+      - $ref: '#/components/parameters/CallId'
+    get:
+      operationId: getCall
+      summary: Read one Call.
+      description: |
+        The Call's metadata, always available to the Caller that sent it. While
+        the sealed parts are inside the Replay window, the Call's sending
+        identity also gets the result — `content`, `output`, `stop_reason`,
+        `usage` and `fragments`; every other identity of the owning Caller, and
+        the sending identity after the window, gets metadata only (the latter
+        with `result_expired`). A `failed` Call carries `error`, an embedded
+        problem document with a stable `type`.
+
+        `?content=true` is a different door: the stored request and response
+        bodies, read only through the owning Caller's Reader — a separate
+        ServiceAccount with `content_read`. Within the
+        Replay window the operational copy answers; past it a `store` Caller's
+        audit content does, and a Call whose Caller keeps no audit content
+        (`none`) is `404 not_found` to any Reader — such a Caller cannot
+        configure a Reader at all. The read is refused with `403` when the
+        identity is not the Caller's Reader or its
+        `On-Behalf-Of` does not match the Call's `principal` (unless the Caller
+        configured `content_read: any_principal`), and with `429` once the
+        Caller's content-read rate limit is spent.
+
+        A Call of another Caller is `404 not_found`, exactly like one that does
+        not exist.
+      parameters:
+        - name: content
+          in: query
+          required: false
+          description: |
+            Read the stored request and response bodies through the Caller's
+            Reader. Any other value, and its absence, is the sending
+            identity's metadata-and-result read.
+          schema:
+            type: boolean
+        - name: On-Behalf-Of
+          in: header
+          required: false
+          description: |
+            The end user the content read is for. It must equal the Call's
+            `principal` unless the Caller configured `content_read:
+            any_principal`. It follows the principal's rule: valid
+            UTF-8, no control characters, 1 to 255 bytes; a value that breaks
+            it is `400` before any rate-limit token or audit row. Ignored
+            without `?content=true`.
+          schema:
+            type: string
+            maxLength: 255
+      responses:
+        '200':
+          description: The Call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Call'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          description: |
+            The Caller's content-read rate limit is spent. Retry after the
+            hint.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          x-problem-types:
+            - rate_limited
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      operationId: cancelCall
+      summary: Cancel one Call.
+      description: |
+        Records the Caller's cancel intent and signals the Call's job. An open
+        Call with no Attempt in flight ends `cancelled` at once; one whose
+        Attempt is in flight when the intent lands still records that Attempt,
+        so it can end `succeeded` or `failed`. A disconnect never cancels: only
+        this route (or the Session's, or an operator's) does.
+
+        A terminal Call is answered unchanged: the delete is idempotent.
+      responses:
+        '200':
+          description: |
+            The Call's state and charge so far. `cancelled` when this request
+            ended it, the state it already had when it was terminal, and
+            otherwise the state it is still in while the worker or the
+            settlement pass finishes the cancel.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Call'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/sessions/{id}:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      operationId: getSession
+      summary: Summarise one Session.
+      description: |
+        Per-state Call counts and the Session's total charge. A Session is a
+        Caller-supplied correlation id and Gearbox holds no conversation state,
+        so an id this Caller never used answers zero counts rather than a 404.
+      responses:
+        '200':
+          description: The Session summary.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/sessions/{id}/calls:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      operationId: listSessionCalls
+      summary: List a Session's Calls.
+      description: |
+        Metadata of the Session's Calls, keyset-paginated on the Call id.
+        Content is never returned here, whatever the Call's state: a result is
+        fetched by id.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: The page size. Defaults to 50 and is capped at 200.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - name: after
+          in: query
+          required: false
+          description: The `next` cursor of the previous page.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: One page of the Session's Calls.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionCalls'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      operationId: cancelSession
+      summary: Cancel a Session's Calls.
+      description: |
+        Cancels every non-terminal Call of the Session, each exactly as
+        `DELETE /v1/calls/{id}` does. Terminal Calls are left alone and not
+        listed.
+
+        One request processes a bounded batch of Calls; `more` is true when open
+        Calls of the Session with no cancel intent yet remain, and the delete is
+        sent again to continue. `more: false` means every Call that was open has
+        its cancel intent recorded, not that each has reached a terminal state: a
+        Call whose Attempt is in flight when the intent lands still records that
+        Attempt, so it can end `succeeded` or `failed`; any other open Call ends
+        `cancelled`. Poll `GET /v1/sessions/{id}` for the final states. Each
+        request covers only the Calls open when it runs.
+      responses:
+        '200':
+          description: The Calls the request cancelled, with their states.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionCancel'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/usage:
+    get:
+      operationId: getUsage
+      summary: Cost and token totals per day.
+      description: |
+        The Caller's cost and token totals per UTC day, filtered by time, Alias
+        or Selector and tag. The day is the day the Call was
+        accepted; `cost` is the settled charge in micro-USD and the token
+        buckets are its Attempts' reports. Reading another Caller's totals needs
+        a metadata grant, named in `caller`, and a grant read with a `tag`
+        filter leaves out the Calls that pinned that key as personal. Usage is
+        not paginated: a `cursor` is refused.
+      parameters:
+        - name: caller
+          in: query
+          required: false
+          description: The Caller whose usage to report. Omitted means the caller's own; any other value needs a grant.
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: The inclusive lower bound, RFC 3339. Defaults to 30 days before `to`.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: The exclusive upper bound, RFC 3339. Defaults to now.
+          schema:
+            type: string
+            format: date-time
+        - name: alias
+          in: query
+          required: false
+          description: The Alias the Call was accepted with. Mutually exclusive with the Selector fields.
+          schema:
+            type: string
+        - name: family
+          in: query
+          required: false
+          description: The Selector's family. A Selector filter needs a family.
+          schema:
+            type: string
+        - name: version
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: provider
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: tag
+          in: query
+          required: false
+          description: A `key=value` tag the Call must carry. Repeat for several.
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: The Caller's usage, one entry per day with Calls.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageReport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/aliases:
+    get:
+      operationId: listAliases
+      summary: List what the Caller may call.
+      description: |
+        The Caller's Aliases, allowlist Selectors and explicit targets, each with
+        its effective capability profile, plus the structured-output constants
+        that are the same for every Caller. Rungs, providers and prices are
+        deliberately absent; they are the operator API's.
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          description: The ETag of a previously fetched view.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The Caller's catalog view.
+          headers:
+            ETag:
+              description: A strong validator over the exact response body.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AliasesView'
+        '304':
+          description: The view is unchanged from the one the ETag names.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /v1/operator/calls:
+    get:
+      operationId: operatorListCalls
+      summary: List Calls across every Caller.
+      description: |
+        The console's cross-Caller view. It is served only to the console
+        Caller, which holds the `operator` scope no other Caller can be given,
+        and requires the `viewer` role.
+
+        Metadata only, and never pseudonymised on read: a Call's `principal` and
+        personal tags are raw until the retention pass replaces them, and the
+        operator sees the row as stored. An absent `caller` is every Caller;
+        the time range and cursor behave exactly as `GET /v1/calls`.
+      parameters:
+        - $ref: '#/components/parameters/OperatorSubject'
+        - $ref: '#/components/parameters/OperatorRole'
+        - name: caller
+          in: query
+          required: false
+          description: One Caller's Calls. Omitted means every Caller.
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: The inclusive lower bound, RFC 3339. Defaults to 30 days before `to`.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: The exclusive upper bound, RFC 3339. Defaults to now.
+          schema:
+            type: string
+            format: date-time
+        - name: alias
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: family
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: version
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: provider
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            x-open-enum: [accepted, running, waiting, succeeded, failed, cancelled]
+        - name: tag
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: limit
+          in: query
+          required: false
+          description: The page size. Defaults to 50 and is capped at 200.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page of Calls, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/operator/calls/{id}:
+    parameters:
+      - $ref: '#/components/parameters/OperatorSubject'
+      - $ref: '#/components/parameters/OperatorRole'
+      - $ref: '#/components/parameters/CallId'
+    get:
+      operationId: operatorGetCall
+      summary: Read one Call across Callers.
+      description: |
+        Metadata, always available to the `viewer` role, and never the result:
+        the operator door does not open a Call's sealed response, whatever the
+        sending identity.
+
+        `?content=true` is the stored content, and requires `admin`. It serves a
+        `store` Caller's AUDIT content only -- never the operational copy inside
+        the Replay window -- and a `none` Caller's content is `404` to an
+        operator exactly as to a Reader. The content-read audit row is written
+        before any plaintext leaves.
+      parameters:
+        - name: content
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: The Call's metadata, or its stored content with `?content=true`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Call'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      operationId: operatorCancelCall
+      summary: Cancel one Call as an operator.
+      description: |
+        The same cancel as `DELETE /v1/calls/{id}`, attributed to the operator,
+        and requiring the `responder` role. The action row, naming the subject
+        and role, is written before the cancel runs.
+      responses:
+        '200':
+          description: The Call's state and charge so far.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Call'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/operator/sessions/{caller}/{id}/calls:
+    parameters:
+      - $ref: '#/components/parameters/OperatorSubject'
+      - $ref: '#/components/parameters/OperatorRole'
+      - name: caller
+        in: path
+        required: true
+        description: The Caller that owns the Session.
+        schema:
+          type: string
+          maxLength: 255
+      - name: id
+        in: path
+        required: true
+        description: The Session id.
+        schema:
+          type: string
+          maxLength: 255
+    get:
+      operationId: operatorListSessionCalls
+      summary: List a Session's Calls across Callers.
+      description: |
+        Session ids are not Instance-unique, so the owning Caller is in the
+        path. Requires the `viewer` role; metadata only.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: One page of the Session's Calls.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionCalls'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      operationId: operatorCancelSession
+      summary: Cancel a Session's Calls as an operator.
+      description: |
+        Cancels every non-terminal Call of the Session, each exactly as
+        `DELETE /v1/calls/{id}` does, and requires the `responder` role. The
+        action row is written before the cancel runs.
+      responses:
+        '200':
+          description: The Calls the request cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionCancel'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/operator/usage:
+    get:
+      operationId: operatorGetUsage
+      summary: Cost and token totals across Callers.
+      description: |
+        The same per-day rollup as `GET /v1/usage`, for one Caller or, with no
+        `caller`, for the whole Instance. Requires the `viewer` role.
+      parameters:
+        - $ref: '#/components/parameters/OperatorSubject'
+        - $ref: '#/components/parameters/OperatorRole'
+        - name: caller
+          in: query
+          required: false
+          description: One Caller's usage. Omitted means the whole Instance.
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: alias
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: family
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: version
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: provider
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: tag
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: Cost and token totals per UTC day.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageReport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/operator/catalog:
+    get:
+      operationId: operatorCatalog
+      summary: The catalog and its shared runtime state.
+      description: |
+        Every Deployment with its prices and effective capabilities, the
+        Aliases and routing rules as booted, the Rung disable rows, the active
+        schema Verdicts and the admission keys with their limit, reserve,
+        in-flight counts, live waiters and retry bucket. Requires the `viewer`
+        role.
+
+        The catalog is built at boot from the mounted Instance file, so it is
+        per-replica; the disable, Verdict, permit-key and retry-bucket rows are
+        shared across replicas, so every replica reports the same numbers.
+      parameters:
+        - $ref: '#/components/parameters/OperatorSubject'
+        - $ref: '#/components/parameters/OperatorRole'
+      responses:
+        '200':
+          description: The catalog and its shared state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperatorCatalog'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/operator/deployments/{id}/disables/clear:
+    parameters:
+      - $ref: '#/components/parameters/OperatorSubject'
+      - $ref: '#/components/parameters/OperatorRole'
+      - name: id
+        in: path
+        required: true
+        description: The Deployment whose disable rows to clear.
+        schema:
+          type: string
+          maxLength: 255
+    post:
+      operationId: operatorClearDisables
+      summary: Clear a Deployment's disable rows.
+      description: |
+        Removes every credential revision's disable row for one Deployment and
+        records the action with the operator's subject and role, in one
+        transaction. Requires the `responder` role. A dispatch at an expired
+        disable claims the single half-open trial itself.
+      responses:
+        '200':
+          description: How many disable rows the request removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperatorCleared'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /v1/operator/content-reads:
+    get:
+      operationId: operatorContentReads
+      summary: The content-read audit trail.
+      description: |
+        Who read whose stored content, which parts and from which store, newest
+        first, paged with a sealed cursor exactly like `GET /v1/calls`. Requires
+        the `admin` role.
+      parameters:
+        - $ref: '#/components/parameters/OperatorSubject'
+        - $ref: '#/components/parameters/OperatorRole'
+        - name: caller
+          in: query
+          required: false
+          description: One owner Caller's reads.
+          schema:
+            type: string
+        - name: call
+          in: query
+          required: false
+          description: One Call's readers.
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: The page size. Defaults to 50 and is capped at 200.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page of the content-read trail, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContentReadPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+webhooks:
+  callEvent:
+    post:
+      operationId: callEvent
+      summary: A terminal Call's metadata.
+      description: |
+        Gearbox POSTs one event per (Call, endpoint, event) when a Call reaches a
+        terminal state: `call.succeeded`, `call.failed` or `call.cancelled`.
+        Sync Calls get them too: match an event to a sync answer by `call.id`,
+        never by the event `id`. The endpoints are the ones the config entry
+        that accepted the Call declared — the Caller's own entry, or the
+        `caller_rules` entry named on the Call; a Call has no per-request URL,
+        so there is no SSRF surface.
+
+        The body is the Call's metadata without content: a succeeded Call's
+        `content`, `output`, `stop_reason` and `usage` are never delivered. The
+        sending identity fetches the result with `GET /v1/calls/{id}` while the
+        Call is inside the Replay window.
+
+        Every delivery carries `X-Gearbox-Timestamp` (RFC 3339, fractional
+        seconds when non-zero) and `X-Gearbox-Signature`, an HMAC-SHA256 over
+        `"<timestamp>.<raw body>"` with the endpoint's configured secret,
+        formatted `sha256=<hex>`. A receiver rebuilds the signed string from the
+        two headers and the raw body and compares in constant time.
+
+        Delivery is at-least-once: `id` is stable across redelivery, so a
+        receiver deduplicates on it, and `occurredAt` is the instant the Call
+        reached its terminal state. Any `2xx` acknowledges the event. A `5xx`, a
+        timeout or a transport error is retried with jitter for an
+        Instance-configured attempt count (25 by default) and never past the
+        Replay window, which is checked before anything is resolved: a delivery
+        that reaches it is finalised `expired`. The last attempt of an ordinary
+        retryable failure is counted `exhausted`. An endpoint the delivering
+        replica's config does not yet name, and an event its endpoint does not
+        yet subscribe to, retry the same way, so a job enqueued on the new
+        config is not lost to a replica still on the old one; its last attempt
+        is counted `unresolved`, because nothing reached a receiver. A `4xx`
+        other than `408` and `429` is finalised without a retry, and a `3xx` is
+        finalised without a retry because redirects are never followed.
+      security: []
+      parameters:
+        - name: X-Gearbox-Timestamp
+          in: header
+          required: true
+          description: When the signature was computed, RFC 3339 with fractional seconds when non-zero.
+          schema:
+            type: string
+            format: date-time
+        - name: X-Gearbox-Signature
+          in: header
+          required: true
+          description: '`sha256=<hex>` over `"<timestamp>.<raw body>"`.'
+          schema:
+            type: string
+            pattern: '^sha256=[0-9a-f]{64}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEvent'
+      responses:
+        '200':
+          description: |
+            Any `2xx` acknowledges the event. The body is ignored.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        A projected ServiceAccount token on the in-cluster listener, or a static
+        API key on the ingress listener. One method per listener: a credential
+        of the other kind is refused without a review.
+  headers:
+    RetryAfter:
+      description: Whole seconds to wait before retrying.
+      schema:
+        type: integer
+        minimum: 1
+  parameters:
+    OperatorSubject:
+      name: Operator-Subject
+      in: header
+      required: true
+      description: |
+        The acting operator's opaque identity-provider subject. It is trusted
+        only from the console Caller, is recorded on every action and content
+        read, and is never interpreted.
+        A missing header on `/v1/operator/` is `401` (`operator_required`); a
+        present but malformed value is `400` (`operator_header_invalid`); the
+        pair from a Caller that may not name an operator is `403`
+        (`operator_not_console`).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+        pattern: '^[\x20-\x7e]+$'
+    OperatorRole:
+      name: Operator-Role
+      in: header
+      required: true
+      description: |
+        The acting operator's role, trusted only from the console Caller. The
+        ladder is cumulative: `viewer` reads metadata, usage and the catalog;
+        `responder` also cancels Calls and clears disables; `admin` also reads
+        stored content and the content-read trail.
+      schema:
+        type: string
+        enum: [viewer, responder, admin]
+    Credentials:
+      name: Gearbox-Credentials
+      in: header
+      required: false
+      description: |
+        The Caller's supplied provider credentials: an RFC 9651
+        structured-field dictionary whose keys are provider names and whose
+        values are strings with a required `type` parameter — `api-key`,
+        `bedrock-short-term` or `federated`. A Call must carry one for every Rung
+        it could dispatch, fallbacks included, whose provider the Caller holds
+        no instance credential for; one the provider does not
+        accept is `400 request_invalid`. The header is capped by the Instance's
+        credential-header limit (16 KiB by default; `413
+        credential_header_too_large`) and is never logged, echoed or stored in
+        the clear.
+      schema:
+        type: string
+    CredentialsRequired:
+      name: Gearbox-Credentials
+      in: header
+      required: true
+      description: |
+        The same header, mandatory here: a refresh must carry the credential it
+        replaces. The Call replacement must again cover every Rung the Call's
+        frozen Chain holds.
+      schema:
+        type: string
+    CallId:
+      name: id
+      in: path
+      required: true
+      description: The Call id.
+      schema:
+        type: string
+        format: uuid
+    SessionId:
+      name: id
+      in: path
+      required: true
+      description: |
+        The Caller's Session id. It is opaque and must not carry personal data.
+      schema:
+        type: string
+        minLength: 1
+  responses:
+    Internal:
+      description: |
+        An unexpected failure. The detail is a fixed string and names nothing
+        about the cause; the request ID correlates it with the server's log.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      x-problem-types:
+        - internal
+    BadRequest:
+      description: |
+        The request is malformed or unacceptable. The detail starts with the
+        JSON pointer of the refused member where one exists.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      x-problem-types:
+        - request_invalid
+        - schema_invalid
+        - unsupported
+        - idempotency_key_missing
+        - operator_header_invalid
+    Unauthenticated:
+      description: |
+        The presented credential was not accepted, or a `/v1/operator/` request
+        arrived without `Operator-Subject` and `Operator-Role`: there is no
+        operator identity to act as, which is the same absence of one.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      x-problem-types:
+        - unauthenticated
+        - operator_required
+    Forbidden:
+      description: |
+        The authenticated Caller holds no scope this route needs, or sent an
+        operator attribution it may not send (`operator_not_console`), or holds
+        a role below the route's rung (`forbidden`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      x-problem-types:
+        - forbidden
+        - operator_not_console
+    NotFound:
+      description: |
+        The Call does not exist, or exists and belongs to another Caller. The
+        two are deliberately indistinguishable: the API is not a membership
+        oracle.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      x-problem-types:
+        - not_found
+    Conflict:
+      description: The Idempotency-Key was already used with a different body.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      x-problem-types:
+        - idempotency_conflict
+    TooLarge:
+      description: The request body exceeded the Caller's limit while it streamed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      x-problem-types:
+        - body_too_large
+        - credential_header_too_large
+    Unprocessable:
+      description: |
+        The request is well formed and authorized, but the catalog, the policy or
+        the model's capabilities cannot serve it. That includes the Rung the
+        first Attempt would dispatch to: a capability it cannot serve, or a strip
+        of the request's sampling parameters or cache breakpoints, is refused
+        under `on_degraded: fail` (`capability_unavailable`).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      x-problem-types:
+        - selector_unavailable
+        - policy_denied
+        - capability_unavailable
+        - context_exceeded
+        - max_cost_too_low
+        - credential_missing
+        - credential_expired
+    TooManyRequests:
+      description: |
+        The bulk Caller already has its queue depth in non-terminal Calls
+        (`queue_full`), or a day cap leaves no room for the first Attempt's
+        worst-case reservation (`budget_exceeded`, with Retry-After at the next
+        UTC midnight). The Retry-After hint is a backoff, not a promise.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      x-problem-types:
+        - queue_full
+        - budget_exceeded
+    Unavailable:
+      description: |
+        Gearbox could not decide, so the same request may succeed shortly. The
+        Retry-After hint is a backoff, not a promise. On `POST /v1/calls` a
+        failed wait carries the accepted Call's `call_id` and its `Location`.
+      headers:
+        Location:
+          description: |
+            Where to poll the accepted Call. Present only on a failed sync wait.
+          schema:
+            type: string
+            format: uri-reference
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+      x-problem-types:
+        - unavailable
+  schemas:
+    Problem:
+      type: object
+      description: |
+        An RFC 9457 problem document. Extension members sit flat beside the
+        standard ones; `reservation` on max_cost_too_low is the reservation the
+        Call needed, in micro-USD, and `queue_depth` on queue_full is the
+        Caller's limit.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          description: A stable identifier of the problem type.
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+          description: Specific to this occurrence. Callers switch on `type`.
+        instance:
+          type: string
+          description: The request path this occurrence was answered on.
+      additionalProperties: true
+    CallRequest:
+      type: object
+      additionalProperties: false
+      description: |
+        One Call's request. Unknown members are refused with
+        `400 request_invalid`, so a misspelt field is never silently ignored.
+      required: [model, messages]
+      properties:
+        model:
+          $ref: '#/components/schemas/ModelRef'
+        system:
+          type: array
+          description: The system prompt as ordered text blocks, each optionally carrying a cache marker.
+          items:
+            $ref: '#/components/schemas/ContentBlock'
+        messages:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/Message'
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tool'
+        tool_choice:
+          description: |
+            `auto`, `any`, `none`, or a named tool as `{"name": "..."}`. Carried
+            on the Call; the structured-output guarantee acts on it at dispatch.
+          oneOf:
+            - type: string
+              enum: [auto, any, none]
+            - type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+        output_schema:
+          type: object
+          description: |
+            A JSON Schema (2020-12 by default) the answer must validate against.
+            Accept checks the structure — an object, under the byte cap and under
+            the depth cap — and the structured-output guarantee compiles it at
+            accept.
+        repairs:
+          type: integer
+          minimum: 0
+          maximum: 3
+          default: 1
+        max_tokens:
+          type: integer
+          minimum: 1
+          description: |
+            The Caller's output budget. A Caller-set value is a requirement no
+            Rung may clamp; absent, Gearbox chooses one and clamps it per Rung.
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          description: Passed only to Rungs that declare the `sampling` capability.
+        top_p:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Passed only to Rungs that declare the `sampling` capability.
+        stop:
+          type: array
+          maxItems: 4
+          items:
+            type: string
+            minLength: 1
+        thinking:
+          description: A reasoning budget or a named effort, never both.
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [budget_tokens]
+              properties:
+                budget_tokens:
+                  type: integer
+                  minimum: 1
+            - type: object
+              additionalProperties: false
+              required: [effort]
+              properties:
+                effort:
+                  type: string
+                  enum: [low, medium, high]
+        delivery:
+          type: string
+          enum: [sync, async]
+          default: sync
+        wait_seconds:
+          type: integer
+          minimum: 0
+          description: |
+            How long a sync Call waits, capped by the Instance's maximum wait
+            (25 s by default). Omitted means the cap: the wait is as long as the
+            Instance allows.
+        deadline_seconds:
+          type: integer
+          minimum: 1
+          description: |
+            The execution deadline, which survives a disconnect. Capped by the
+            Instance's maximum execution deadline (1 h by default); omitted means
+            the cap.
+        max_cost:
+          type: integer
+          minimum: 1
+          description: A ceiling on the Call's cumulative charge, in micro-USD.
+        on_ambiguous:
+          type: string
+          enum: [retry_once, never]
+          description: Defaults to the Caller's config, then the Instance's.
+        on_degraded:
+          type: string
+          enum: [allow, fail]
+          description: Defaults to the Caller's config, then the Instance's.
+        allow_context_promotion:
+          type: boolean
+          default: false
+        session:
+          type: string
+          minLength: 1
+          pattern: '\S'
+          description: A Caller-supplied correlation id. It must not carry personal data.
+        parent:
+          type: string
+          format: uuid
+          description: The Call this one continues.
+        principal:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: |
+            Recorded, never used for authorization. Valid UTF-8, no control
+            characters, 1 to 255 bytes; a value that breaks the rule is `400`.
+            On-Behalf-Of follows the same rule.
+        tags:
+          type: object
+          additionalProperties:
+            type: string
+    ModelRef:
+      description: |
+        Exactly one of an Alias, a Selector (a family with an optional version and
+        provider) or an explicit Deployment the Caller's config names.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [alias]
+          properties:
+            alias:
+              type: string
+              minLength: 1
+        - type: object
+          additionalProperties: false
+          required: [family]
+          properties:
+            family:
+              type: string
+              minLength: 1
+            version:
+              type: string
+              minLength: 1
+            provider:
+              type: string
+              minLength: 1
+        - type: object
+          additionalProperties: false
+          required: [deployment]
+          properties:
+            deployment:
+              type: string
+              minLength: 1
+    Message:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ContentBlock'
+    ContentBlock:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [text, tool_use, tool_result, thinking, redacted_thinking, image, document]
+          description: |
+            `image` and `document` are reserved for a later release and refused
+            with `400 unsupported`.
+        text:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        input:
+          type: object
+        tool_use_id:
+          type: string
+        content:
+          type: string
+        is_error:
+          type: boolean
+        thinking:
+          type: string
+        signature:
+          type: string
+        data:
+          type: string
+        cache:
+          $ref: '#/components/schemas/CacheMarker'
+    CacheMarker:
+      type: object
+      additionalProperties: false
+      description: A cache breakpoint on a block. An empty object is the provider's default lifetime.
+      properties:
+        ttl:
+          type: string
+          enum: ['', 5m, 1h]
+    Tool:
+      type: object
+      additionalProperties: false
+      required: [name, input_schema]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+        input_schema:
+          type: object
+        strict:
+          type: boolean
+        cache:
+          $ref: '#/components/schemas/CacheMarker'
+    Call:
+      type: object
+      description: |
+        The Call's metadata. A replay re-renders it from the Call row and its
+        sealed response, so it is the Call's current state rather than the
+        accept-time body.
+      required: [id, state, charge, ambiguous, flags, resolved, attempts]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          description: |
+            One of `accepted`, `running`, `waiting`, `succeeded`, `failed`,
+            `cancelled`. OPEN: a client passes an unknown value through.
+          x-open-enum: [accepted, running, waiting, succeeded, failed, cancelled]
+        charge:
+          type: integer
+          minimum: 0
+          description: Micro-USD charged so far.
+        ambiguous:
+          type: boolean
+        flags:
+          type: array
+          description: |
+            What the Call degraded. `degraded_rung` marks a capability skip of
+            the Rung that would have been dispatched first, or a supplied
+            credential's rejection that fell the Call over;
+            `cost_over_reservation` marks an Attempt that charged more than its
+            reservation; `cost_divergence` marks a charge Gearbox computed that
+            differs from the provider's reported cost beyond tolerance;
+            `context_promoted` marks a prompt the Caller's opt-in moved to a
+            larger-context Rung; `identity_unverified` marks a Call dispatched on
+            a supplied credential whose identity no source could establish.
+            OPEN: values are added, never removed.
+          items:
+            type: string
+            x-open-enum: [degraded_rung, cost_over_reservation, cost_divergence, context_promoted, identity_unverified]
+        resolved:
+          $ref: '#/components/schemas/Resolved'
+        attempts:
+          type: array
+          description: One entry per dispatched Attempt. Empty until an Attempt has run.
+          items:
+            $ref: '#/components/schemas/Attempt'
+        validity:
+          $ref: '#/components/schemas/Validity'
+        error:
+          description: |
+            A failed Call's embedded problem. Its `type` is the failure code
+            the Call ended on, e.g. `identity_mismatch` when a supplied
+            credential's verified identity
+            lies outside the Caller's declared organisation identities. The
+            detail names the credential fingerprint, never the foreign
+            identity.
+          $ref: '#/components/schemas/Problem'
+        content:
+          type: array
+          description: |
+            A succeeded Call's answer, while the sealed response is inside the
+            Replay window. A list, a Session read, a DELETE and a webhook
+            payload never carry it.
+          items:
+            $ref: '#/components/schemas/ResponseBlock'
+        request:
+          description: |
+            The stored request body, returned only on the content path
+            (`?content=true`). It is the Caller's own JSON request as accepted,
+            and it never appears on a metadata read.
+          additionalProperties: true
+        caller:
+          type: string
+          description: The Caller that sent the Call. Present on the list and the single read.
+        session:
+          type: string
+          description: The Session the Call belongs to, when it named one.
+        principal:
+          type: string
+          description: |
+            The end-user identifier the Caller recorded. A grant read replaces
+            it with an Instance-HMAC pseudonym.
+        tags:
+          type: object
+          additionalProperties:
+            type: string
+          description: |
+            The tags the Caller attached. A grant read replaces the values of
+            the keys the Caller marked personal with Instance-HMAC pseudonyms.
+        created_at:
+          type: string
+          format: date-time
+          description: When the Call was accepted. The list's ordering key.
+        output:
+          description: |
+            The validated JSON answer when the Call sent an `output_schema` or a
+            forced client tool: the candidate after local repair, as the
+            Caller's original schema accepts it. It is
+            whatever JSON value that schema allows — an object, an array or a
+            scalar — so it is deliberately unconstrained here. Content, so it
+            appears only on a content path.
+          additionalProperties: true
+        fragments:
+          $ref: '#/components/schemas/Fragments'
+        stop_reason:
+          type: string
+          description: |
+            Why generation stopped: `end_turn`, `tool_use`, `max_tokens`,
+            `context_window_exceeded` (the input left no room for the answer, so
+            it is truncated without the larger-budget retry), `stop_sequence`,
+            `content_filter`, `other`. OPEN. Only present on a content path: the
+            operator metadata read (`GET /v1/operator/calls/{id}` without
+            `?content=true`) never carries it.
+          x-open-enum: [end_turn, tool_use, max_tokens, context_window_exceeded, stop_sequence, content_filter, other]
+        usage:
+          $ref: '#/components/schemas/Usage'
+        result_expired:
+          type: boolean
+          description: |
+            The Call succeeded but its sealed response outlived the Replay
+            window: the metadata is answered and the result never comes back.
+    CallList:
+      type: object
+      required: [calls]
+      properties:
+        calls:
+          type: array
+          items:
+            $ref: '#/components/schemas/Call'
+        next:
+          type: string
+          description: |
+            The opaque cursor for the following page, absent when this one is
+            last.
+    UsageReport:
+      type: object
+      required: [caller, from, to, days]
+      properties:
+        caller:
+          type: string
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        days:
+          type: array
+          description: One entry per UTC day with at least one Call, oldest first.
+          items:
+            $ref: '#/components/schemas/UsageDay'
+    UsageDay:
+      type: object
+      required: [day, calls, cost, input, uncached, cache_read, cache_write_5m, cache_write_1h, output, reasoning]
+      properties:
+        day:
+          type: string
+          format: date
+          description: The UTC day the Calls were accepted.
+        calls:
+          type: integer
+          minimum: 0
+        cost:
+          type: integer
+          minimum: 0
+          description: Settled charge in micro-USD.
+        input:
+          type: integer
+          minimum: 0
+          description: Total input tokens; the four buckets below are disjoint and sum to it.
+        uncached:
+          type: integer
+          minimum: 0
+        cache_read:
+          type: integer
+          minimum: 0
+        cache_write_5m:
+          type: integer
+          minimum: 0
+        cache_write_1h:
+          type: integer
+          minimum: 0
+        output:
+          type: integer
+          minimum: 0
+          description: Generated tokens, reasoning included.
+        reasoning:
+          type: integer
+          minimum: 0
+          description: The part of output the model spent on internal reasoning.
+    Attempt:
+      type: object
+      description: One dispatch of a Call to one model.
+      required: [number, purpose, rung, deployment, state, charge]
+      properties:
+        number:
+          type: integer
+          minimum: 1
+        purpose:
+          type: string
+          description: |
+            `initial`, `repair`, `re_ask`, `downgrade`, `truncation`. OPEN.
+          x-open-enum: [initial, repair, re_ask, downgrade, truncation]
+        rung:
+          type: integer
+          minimum: 0
+          description: The Rung's position in `resolved.chain`.
+        deployment:
+          type: string
+        state:
+          type: string
+          description: |
+            `in_flight` until the outcome checkpoint, then `succeeded` or
+            `failed`. OPEN.
+          x-open-enum: [in_flight, succeeded, failed]
+        outcome:
+          type: string
+          description: |
+            The transport outcome class the Attempt settled on. OPEN: a client
+            passes an unknown value through.
+          x-open-enum: [ambiguous, provider_error, not_executed, cancelled, quota_exhausted, request_error]
+        service_tier:
+          type: string
+          description: The service tier the provider reported, absent when it reported none.
+        usage:
+          $ref: '#/components/schemas/Usage'
+        charge:
+          type: integer
+          minimum: 0
+          description: Micro-USD this Attempt was charged.
+        latency_ms:
+          type: integer
+          minimum: 0
+        error_class:
+          type: string
+          description: The outcome class a failed Attempt ended on. OPEN.
+        stop_reason:
+          type: string
+          description: Why this Attempt's generation stopped. OPEN.
+        credential_source:
+          type: string
+          description: |
+            Where the dispatched credential came from: a supplied Call
+            credential, the Caller-scoped refreshed one, or an instance
+            credential. OPEN.
+          x-open-enum: [supplied_call, supplied_caller, instance]
+    Usage:
+      type: object
+      description: |
+        One Attempt's token accounting. The four input buckets are disjoint and
+        sum to `input`.
+      required: [input, uncached, cache_read, cache_write_5m, cache_write_1h, output, reasoning]
+      properties:
+        input:
+          type: integer
+          minimum: 0
+        uncached:
+          type: integer
+          minimum: 0
+        cache_read:
+          type: integer
+          minimum: 0
+        cache_write_5m:
+          type: integer
+          minimum: 0
+        cache_write_1h:
+          type: integer
+          minimum: 0
+        output:
+          type: integer
+          minimum: 0
+        reasoning:
+          type: integer
+          minimum: 0
+    Validity:
+      type: object
+      description: |
+        What the structured-output guarantee decided for a Call. Present only
+        when the Call carried an `output_schema`, a strict client tool or a
+        client tool forced by naming it in `tool_choice`; the fix names, pointer
+        templates and model repair count sit beside the modes.
+      required: [rungs]
+      properties:
+        rungs:
+          type: array
+          description: One entry per Rung of `resolved.chain`, in Chain order.
+          items:
+            $ref: '#/components/schemas/RungValidity'
+        re_asks:
+          type: integer
+          minimum: 0
+          description: |
+            How many `no_final_call` re-asks the Call spent: at most one per Rung
+            conversation. Absent when it spent none.
+        fixes:
+          type: array
+          description: |
+            The local repairs the Call applied, in the order they were applied.
+            Each names its fix and the pointer TEMPLATE of what it changed:
+            array indices are kept and every property name, declared or not, is
+            replaced by an Instance-HMAC digest. Absent when it applied none.
+          items:
+            $ref: '#/components/schemas/LocalFix'
+        repairs:
+          type: integer
+          minimum: 0
+          description: |
+            How many model repairs the Call dispatched, across every Rung
+            conversation. Absent when it dispatched none.
+        failure:
+          $ref: '#/components/schemas/SchemaFailure'
+    LocalFix:
+      type: object
+      description: One repair applied to the candidate without a model call.
+      required: [name, pointer]
+      properties:
+        name:
+          type: string
+          description: |
+            The fix applied: `extract_fence`, `comment`, `single_quote`,
+            `unquoted_key`, `trailing_comma`, `drop_added_null`, `enum_case`,
+            `stringified_array`, `stringified_object`, `scalar_to_array` or
+            `numeric_string`. OPEN.
+        pointer:
+          type: string
+          description: |
+            The pointer TEMPLATE of what changed: array indices are kept and
+            every property-name segment is an Instance-HMAC digest. The empty
+            string is the whole document, which a syntax fix changes.
+    SchemaFailure:
+      type: object
+      description: |
+        The validation failure a schema Call ended on: the failing keyword and
+        the pointer TEMPLATE of the value that failed. It is absent when the Call
+        succeeded after local repair or a model repair. The observed and allowed
+        values are content and live in `fragments`.
+      required: [pointer, keyword]
+      properties:
+        pointer:
+          type: string
+          description: The pointer TEMPLATE of the failing value.
+        keyword:
+          type: string
+          description: |
+            The JSON Schema keyword that failed, or a step name (`parse`,
+            `tool_choice`, `required`). OPEN.
+    Fragments:
+      type: object
+      description: |
+        The schema guarantee's content for one Call: the raw answers, what local
+        repair changed, the text the classification dropped, the repair payloads
+        the model was sent and the last raw answer on a failure. Sealed and
+        returned only on a content path.
+      properties:
+        candidates:
+          type: array
+          description: Each answer as the model wrote it, in Attempt order.
+          items:
+            $ref: '#/components/schemas/FragmentCandidate'
+        dropped:
+          type: array
+          description: |
+            What the classification dropped and kept: a synthetic call's
+            co-occurring text, the text beside a forced call, or a
+            `gearbox_final_result` call made beside client tool calls.
+          items:
+            $ref: '#/components/schemas/DroppedBlock'
+        repairs:
+          type: array
+          description: The repair payloads the model was sent, in order.
+          items:
+            $ref: '#/components/schemas/RepairPayload'
+        last_raw:
+          type: string
+          description: The last raw answer on a failure, when it had one.
+    FragmentCandidate:
+      type: object
+      description: One raw answer and the local repairs applied to it.
+      required: [rung, attempt, text]
+      properties:
+        rung:
+          type: integer
+          minimum: 0
+        attempt:
+          type: integer
+          minimum: 1
+        text:
+          type: string
+        fixes:
+          type: array
+          description: What local repair changed, in order.
+          items:
+            $ref: '#/components/schemas/FragmentFix'
+    DroppedBlock:
+      type: object
+      description: |
+        One block the classification dropped and kept as content.
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          description: The dropped block's kind. OPEN.
+          x-open-enum: [text, tool_use]
+        text:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        input:
+          description: The dropped call's arguments, as JSON.
+          additionalProperties: true
+    FragmentFix:
+      type: object
+      description: One local repair's content half.
+      required: [fix, pointer]
+      properties:
+        fix:
+          type: string
+        pointer:
+          type: string
+          description: The full JSON pointer of what changed.
+        before:
+          description: The value before the fix, as JSON.
+          additionalProperties: true
+        after:
+          description: The value after the fix, as JSON.
+          additionalProperties: true
+    RepairPayload:
+      type: object
+      description: What one model repair sent the model.
+      required: [errors, instruction]
+      properties:
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepairError'
+        instruction:
+          type: string
+    RepairError:
+      type: object
+      description: One error of a repair payload.
+      required: [pointer, keyword]
+      properties:
+        pointer:
+          type: string
+          description: The full JSON pointer of the failing value.
+        keyword:
+          type: string
+        observed:
+          description: The refused value, bounded.
+          additionalProperties: true
+        expected:
+          type: string
+          description: What the schema wanted, as allowed values or a bound.
+    RungValidity:
+      type: object
+      description: |
+        One Rung's schema Verdict: the mode it can serve, the transforms applied
+        to its carrier (`dropped_keywords`) and the limits it hit
+        (`limits_hit`).
+      required: [rung, deployment, mode]
+      properties:
+        rung:
+          type: integer
+          minimum: 0
+          description: The Rung's position in `resolved.chain`.
+        deployment:
+          type: string
+        mode:
+          type: string
+          description: |
+            How this Rung carries the Call's schema: `native` structured output,
+            the plain `gearbox_final_result` tool (`plain_tool`), the schema in
+            the `prompted` text, or a forced client tool (`forced_tool`). OPEN.
+          x-open-enum: [native, plain_tool, prompted, forced_tool]
+        dropped_keywords:
+          type: array
+          description: |
+            Every transform the Rung's carrier applied: a constraint it strips
+            or rewrites, and a rewrite it needed. Sorted; absent when it applied
+            none.
+          items:
+            type: string
+        limits_hit:
+          type: array
+          description: |
+            The Rung's limits the strict bundle reached or crossed. Sorted;
+            absent when it crossed none. A Bedrock rewrite that keeps the
+            schema native is recorded as `bedrock_optional_rewrite`.
+          items:
+            type: string
+        used_mode:
+          type: string
+          description: |
+            The mode an Attempt on this Rung actually dispatched under, which a
+            provider's recorded "schema too complex" refusal lowers past the
+            accepted one. Absent until an Attempt has dispatched on the Rung.
+          x-open-enum: [native, plain_tool, prompted, forced_tool]
+        rewrite_optional:
+          type: boolean
+          description: |
+            The optional -> required + nullable rewrite ran on this Rung's
+            carrier, so Gearbox drops exactly the nulls it introduced before
+            validating the answer against the Caller's original schema.
+    ResponseBlock:
+      type: object
+      required: [type]
+      description: |
+        One block of a succeeded Call's answer, in the request's block
+        vocabulary. Only the members the block's type uses are present.
+      properties:
+        type:
+          type: string
+          description: |
+            `text`, `tool_use`, `tool_result`, `thinking`,
+            `redacted_thinking`. OPEN.
+          x-open-enum: [text, tool_use, tool_result, thinking, redacted_thinking]
+        text:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        input:
+          type: object
+        tool_use_id:
+          type: string
+        content:
+          type: string
+        is_error:
+          type: boolean
+        thinking:
+          type: string
+        signature:
+          type: string
+        data:
+          type: string
+    Session:
+      type: object
+      description: A Session's per-state counts and charge.
+      required: [id, count, charge, states]
+      properties:
+        id:
+          type: string
+        count:
+          type: integer
+          minimum: 0
+        charge:
+          type: integer
+          minimum: 0
+          description: Micro-USD charged across the Session's Calls.
+        states:
+          type: object
+          description: |
+            Calls per state. Keyed by the open state vocabulary, so a state
+            added later is counted without a new member.
+          additionalProperties:
+            type: integer
+            minimum: 0
+    SessionCalls:
+      type: object
+      description: One page of a Session's Calls.
+      required: [calls]
+      properties:
+        calls:
+          type: array
+          items:
+            $ref: '#/components/schemas/Call'
+        next:
+          type: string
+          description: The cursor for the next page, absent when this one is last.
+    SessionCancel:
+      type: object
+      description: The Calls a Session cancel touched.
+      required: [cancelled, calls, more]
+      properties:
+        cancelled:
+          type: integer
+          minimum: 0
+        calls:
+          type: array
+          items:
+            $ref: '#/components/schemas/Call'
+        more:
+          type: boolean
+          description: |
+            A follow-up request still has work: open Calls of the Session with
+            no cancel intent yet. Send the delete again to continue. A Call this
+            request touched that is still running does not set it — its cancel
+            is recorded and handed to its worker or the settlement pass.
+    Resolved:
+      type: object
+      required: [chain, catalog_revision, price_revision]
+      properties:
+        chain:
+          type: array
+          description: The Deployments the Call may dispatch to, in order.
+          items:
+            $ref: '#/components/schemas/Rung'
+        catalog_revision:
+          type: string
+        price_revision:
+          type: string
+    Rung:
+      type: object
+      required: [name, maker, family, version, provider, upstream_model, capabilities, service_tiers, sampling_dropped, cache_breakpoints_stripped]
+      properties:
+        name:
+          type: string
+        maker:
+          type: string
+        family:
+          type: string
+        version:
+          type: string
+        provider:
+          type: string
+        upstream_model:
+          type: string
+        capabilities:
+          $ref: '#/components/schemas/Capabilities'
+        service_tiers:
+          type: array
+          items:
+            type: string
+        sampling_dropped:
+          type: boolean
+          description: |
+            The request carried temperature or top_p and this Rung refuses them,
+            so they are stripped on this Rung.
+        cache_breakpoints_stripped:
+          type: boolean
+          description: |
+            The request carried cache markers and this Rung cannot carry them,
+            so they are stripped on this Rung.
+    Capabilities:
+      type: object
+      required: [thinking, images, documents, cache_breakpoints, streaming, sampling, forced_tool_choice, native_schema, context_window, max_output]
+      properties:
+        thinking:
+          type: boolean
+        images:
+          type: boolean
+        documents:
+          type: boolean
+        cache_breakpoints:
+          type: boolean
+        streaming:
+          type: boolean
+        sampling:
+          type: boolean
+        forced_tool_choice:
+          type: boolean
+          description: |
+            Whether this Rung's model accepts a forced `tool_choice` (`any` or a
+            named tool). Capability is a property of the model, so a Deployment
+            declares it and the default is false.
+        native_schema:
+          type: boolean
+          description: |
+            Whether this Rung's model serves the provider's own
+            structured-output format.
+        context_window:
+          type: integer
+        max_output:
+          type: integer
+    AliasesView:
+      type: object
+      required: [revision, structured_output, models]
+      properties:
+        revision:
+          type: string
+        structured_output:
+          type: object
+          required: [dialect, repairs]
+          properties:
+            dialect:
+              type: string
+            repairs:
+              type: object
+              required: [min, max, default]
+              properties:
+                min:
+                  type: integer
+                max:
+                  type: integer
+                default:
+                  type: integer
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/Entry'
+    Entry:
+      type: object
+      required: [capabilities]
+      description: One thing the Caller may call; exactly one identifier is set.
+      properties:
+        alias:
+          type: string
+        selector:
+          $ref: '#/components/schemas/Selector'
+        deployment:
+          type: string
+        capabilities:
+          $ref: '#/components/schemas/Profile'
+    Selector:
+      type: object
+      required: [family]
+      properties:
+        family:
+          type: string
+        version:
+          type: string
+        provider:
+          type: string
+    WebhookEvent:
+      type: object
+      description: |
+        One terminal Call's event. `call` is the same metadata
+        `GET /v1/calls/{id}` answers, rendered without content.
+      required: [id, schemaVersion, type, caller, occurredAt, call]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Stable across redelivery; deduplicate on it.
+        schemaVersion:
+          type: integer
+          minimum: 1
+          description: Bumped when the payload changes in a way that breaks a decoder.
+        type:
+          type: string
+          description: 'The event. OPEN: a receiver passes an unknown value through.'
+          x-open-enum: [call.succeeded, call.failed, call.cancelled]
+        caller:
+          type: string
+          description: The Caller the endpoint belongs to.
+        occurredAt:
+          type: string
+          format: date-time
+          description: When the Call reached its terminal state.
+        call:
+          $ref: '#/components/schemas/Call'
+    Profile:
+      type: object
+      required: [thinking, images, documents, cache_breakpoints, streaming, sampling, context_window, max_output]
+      properties:
+        thinking:
+          type: boolean
+        images:
+          type: boolean
+        documents:
+          type: boolean
+        cache_breakpoints:
+          type: boolean
+        streaming:
+          type: boolean
+        sampling:
+          type: boolean
+        context_window:
+          type: integer
+        max_output:
+          type: integer
+    OperatorCatalog:
+      type: object
+      description: |
+        The catalog this replica booted with, plus the runtime rows shared
+        across replicas: disables, schema Verdicts and admission keys.
+      required: [revision, price_revision, deployments, aliases, rules, disables, verdicts, permit_keys]
+      properties:
+        revision:
+          type: string
+          description: The catalog, Alias and routing-rule revision.
+        price_revision:
+          type: string
+          description: The price rows' revision, separate so a price change is attributable.
+        deployments:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorDeployment'
+        aliases:
+          type: array
+          description: The caller-facing Aliases and the Selector chain each names.
+          items:
+            $ref: '#/components/schemas/OperatorAlias'
+        rules:
+          type: array
+          description: The routing rules, as this replica booted them.
+          items:
+            $ref: '#/components/schemas/OperatorRule'
+        disables:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorDisable'
+        verdicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorVerdict'
+        permit_keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorPermitKey'
+    OperatorDeployment:
+      type: object
+      required: [name, maker, family, version, provider, upstream_model, capabilities, service_tiers, permit_key, prices]
+      properties:
+        name:
+          type: string
+        maker:
+          type: string
+        family:
+          type: string
+        version:
+          type: string
+        provider:
+          type: string
+        account:
+          type: string
+        region:
+          type: string
+        upstream_model:
+          type: string
+        base_url:
+          type: string
+        hosts:
+          type: array
+          items:
+            type: string
+        capabilities:
+          $ref: '#/components/schemas/OperatorCapabilities'
+        service_tiers:
+          type: array
+          items:
+            type: string
+        permit_key:
+          $ref: '#/components/schemas/OperatorPermitKeyRef'
+        prices:
+          type: object
+          description: One row per service tier, in micro-USD per million tokens.
+          additionalProperties:
+            $ref: '#/components/schemas/OperatorPrice'
+    OperatorAlias:
+      type: object
+      required: [name, chain]
+      properties:
+        name:
+          type: string
+        chain:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorSelector'
+    OperatorSelector:
+      type: object
+      required: [family]
+      properties:
+        family:
+          type: string
+        version:
+          type: string
+        provider:
+          type: string
+    OperatorRule:
+      type: object
+      required: [allow, match, first_step]
+      properties:
+        allow:
+          type: boolean
+          description: An allow rule; false is a deny.
+        match:
+          $ref: '#/components/schemas/OperatorMatch'
+        first_step:
+          type: boolean
+          description: The rule applies only to the first Attempt.
+    OperatorMatch:
+      type: object
+      description: Every member that is set must equal the Deployment's. Empty matches nothing.
+      properties:
+        family:
+          type: string
+        version:
+          type: string
+        maker:
+          type: string
+        provider:
+          type: string
+    OperatorCapabilities:
+      type: object
+      required: [thinking, images, documents, cache_breakpoints, streaming, sampling, forced_tool_choice, native_schema, context_window, max_output]
+      properties:
+        thinking:
+          type: boolean
+        images:
+          type: boolean
+        documents:
+          type: boolean
+        cache_breakpoints:
+          type: boolean
+        streaming:
+          type: boolean
+        sampling:
+          type: boolean
+        forced_tool_choice:
+          type: boolean
+        native_schema:
+          type: boolean
+        context_window:
+          type: integer
+        max_output:
+          type: integer
+    OperatorPermitKeyRef:
+      type: object
+      required: [provider, account, region, model]
+      properties:
+        provider:
+          type: string
+        account:
+          type: string
+        region:
+          type: string
+        model:
+          type: string
+    OperatorPrice:
+      type: object
+      required: [input, cache_read, output]
+      properties:
+        input:
+          type: integer
+          minimum: 0
+        cache_read:
+          type: integer
+          minimum: 0
+        cache_write_5m:
+          type: integer
+          minimum: 0
+        cache_write_1h:
+          type: integer
+          minimum: 0
+        output:
+          type: integer
+          minimum: 0
+        long_context:
+          $ref: '#/components/schemas/OperatorLongContext'
+    OperatorLongContext:
+      type: object
+      required: [threshold_input_tokens, input, cache_read, output]
+      properties:
+        threshold_input_tokens:
+          type: integer
+          minimum: 0
+        input:
+          type: integer
+          minimum: 0
+        cache_read:
+          type: integer
+          minimum: 0
+        cache_write_5m:
+          type: integer
+          minimum: 0
+        cache_write_1h:
+          type: integer
+          minimum: 0
+        output:
+          type: integer
+          minimum: 0
+    OperatorDisable:
+      type: object
+      description: |
+        One Rung disabled Instance-wide after an instance credential's
+        rejection: the credential revision and class the provider rejected, and
+        `probe_due_at`, after which the next dispatch is the single half-open
+        trial.
+      required: [deployment, credential_revision, disabled_at, class, reason, probe_due_at, trial_open]
+      properties:
+        deployment:
+          type: string
+        credential_revision:
+          type: string
+        disabled_at:
+          type: string
+          format: date-time
+        class:
+          type: string
+        reason:
+          type: string
+        probe_due_at:
+          type: string
+          format: date-time
+        trial_open:
+          type: boolean
+          description: |
+            True once `probe_due_at` has passed: the next dispatch may be the
+            single half-open trial rather than a skip.
+    OperatorVerdict:
+      type: object
+      description: |
+        One negative schema Verdict, recorded when the provider refused a
+        request's schema as too complex. Calls on this Deployment, from any
+        Caller, whose strict schema bundle — the `output_schema` plus every
+        strict client tool, in request order — hashes to this `schema_hash` are
+        dispatched one mode lower until `expires_at`.
+      required: [deployment, schema_hash, reason, expires_at, created_at]
+      properties:
+        deployment:
+          type: string
+        schema_hash:
+          type: string
+        reason:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    OperatorPermitKey:
+      type: object
+      description: |
+        One admission key's shared state: the adaptive limit, in-flight counts,
+        live waiters, the `Retry-After` park, the cooldown and the retry bucket.
+        Shared across replicas, so every one reports the same numbers.
+      required: [provider, account, region, model, limit, max_limit, reserve, in_flight_total, in_flight_interactive, waiters, success_count, last_used_at]
+      properties:
+        provider:
+          type: string
+        account:
+          type: string
+        region:
+          type: string
+        model:
+          type: string
+        limit:
+          type: integer
+          minimum: 1
+          description: L, the adaptive limit in permits.
+        max_limit:
+          type: integer
+          minimum: 1
+        reserve:
+          type: integer
+          minimum: 0
+          description: How far interactive may take the key over L.
+        in_flight_total:
+          type: integer
+          minimum: 0
+        in_flight_interactive:
+          type: integer
+          minimum: 0
+        waiters:
+          type: integer
+          minimum: 0
+          description: Live waiter rows, i.e. those whose lease has not expired.
+        not_before:
+          type: string
+          format: date-time
+          description: The provider's Retry-After park, absent when the key is open.
+        cooldown_until:
+          type: string
+          format: date-time
+        success_count:
+          type: integer
+          minimum: 0
+        last_used_at:
+          type: string
+          format: date-time
+        retry_tokens:
+          type: integer
+          minimum: 0
+          description: The retry bucket's level, absent until a first draw creates it.
+        retry_capacity:
+          type: integer
+          minimum: 0
+    OperatorCleared:
+      type: object
+      required: [cleared]
+      properties:
+        cleared:
+          type: integer
+          minimum: 0
+          description: How many disable rows the request removed.
+    ContentReadPage:
+      type: object
+      required: [reads]
+      properties:
+        reads:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContentRead'
+        next:
+          type: string
+          description: The opaque cursor for the following page, absent when this one is last.
+    ContentRead:
+      type: object
+      description: |
+        One stored-content read: who read whose Call, which parts and from
+        which store, written before any plaintext left.
+      required: [id, call_id, caller, reader, subject, parts, sources, accessed_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        call_id:
+          type: string
+          format: uuid
+        caller:
+          type: string
+          description: The owner Caller whose content was read.
+        reader:
+          type: string
+          description: |
+            The authenticated identity that read it: a Reader's Caller identity
+            (`<namespace>/<serviceaccount>`) or the console Caller.
+        role:
+          type: string
+          x-open-enum: [viewer, responder, admin]
+          description: The operator role; absent for a machine Reader. OPEN.
+        subject:
+          type: string
+          description: The Reader's token subject or the operator's subject.
+        on_behalf_of:
+          type: string
+          description: The On-Behalf-Of header a Reader presented.
+        parts:
+          type: array
+          items:
+            type: string
+            x-open-enum: [request, response, fragments]
+        sources:
+          type: array
+          description: |
+            Aligned with `parts`: the store each part was served from, so a
+            mixed read (request from the audit store, response from the
+            operational one) is recorded part by part.
+          items:
+            type: string
+            x-open-enum: [operational, audit]
+        request_id:
+          type: string
+        accessed_at:
+          type: string
+          format: date-time

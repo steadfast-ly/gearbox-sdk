@@ -1,0 +1,12 @@
+{
+  "urls": [
+    {
+      "filename": "steadfast_gearbox-0.1.0-py3-none-any.whl",
+      "digests": {"sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+    },
+    {
+      "filename": "steadfast_gearbox-0.1.0.tar.gz",
+      "digests": {"sha256": "cae0556b4ddfb4ba92984cfcd16e3d5624b9528e7eda289a66dfc7447d5cca91"}
+    }
+  ]
+}

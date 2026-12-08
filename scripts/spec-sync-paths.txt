@@ -1,0 +1,9 @@
+# Paths a spec-sync publish may write. `just generate` regenerates the clients,
+# so a sync carries them in the same commit. Comments are inert: both workflows
+# match whole lines.
+api/openapi.yaml
+api/README.md
+internal/gen/client.gen.go
+python/src/gearbox/_gen/__init__.py
+python/src/gearbox/_gen/models.py
+python/src/gearbox/_gen/problems.py

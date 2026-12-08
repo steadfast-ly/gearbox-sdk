@@ -1,0 +1,252 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# Never cancelled: a duplicated tag-push event would otherwise race two runs
+# against the same PyPI upload and GitHub Release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # The tag must point at a commit on main. Without this, anyone able to create
+  # a v* tag could publish from a branch commit whose own justfile "passes",
+  # and the release would carry valid PyPI attestations for code that never
+  # went through main's review. Every other job needs this one, so both the
+  # ci-proof and the fallback-gates paths are covered.
+  #
+  # Tag creation itself is restricted to maintainers by a repository ruleset
+  # (CONTRIBUTING.md), which is what keeps the gearbox push PAT and both Apps
+  # out of this path.
+  # ---------------------------------------------------------------------------
+  preflight:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the tag's target commit
+        id: sha
+        run: |
+          set -euo pipefail
+          # Checkout of an annotated tag lands on the commit it points to;
+          # rev-list peels the tag object explicitly so the SHA is the commit CI
+          # ran against, never the tag object itself.
+          sha="$(git rev-list -n 1 "${GITHUB_REF_NAME}^{commit}")"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "Resolved ${GITHUB_REF_NAME} to ${sha}"
+
+      - name: Require the tag to be on main
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} (${SHA}) is not an ancestor of origin/main; refusing to release"
+            exit 1
+          fi
+          echo "ok: ${SHA} is on main"
+
+  # ---------------------------------------------------------------------------
+  # CI evidence for the exact tagged commit. `just release` tags origin/main's
+  # freshly-fetched HEAD, and that commit already passed `just check` when it
+  # was pushed to main. Re-running the gates here would re-prove a result CI
+  # produced, so this job asks GitHub for a successful push-to-main CI run at
+  # the tag's exact commit.
+  #
+  # The lookup is the proof contract: exact commit SHA, push event on main, the
+  # ci.yaml workflow only. If the lookup fails or no such run exists, the full
+  # gates below run instead -- a release is never published with no CI evidence,
+  # and a lookup failure falls back rather than burning the tag.
+  # ---------------------------------------------------------------------------
+  ci-proof:
+    needs: [preflight]
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proven: ${{ steps.proof.outputs.proven }}
+    steps:
+      - name: Look up a successful push-to-main CI run for the exact SHA
+        id: proof
+        env:
+          SHA: ${{ needs.preflight.outputs.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          url="repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yaml/runs?event=push&branch=main&status=success&head_sha=${SHA}&per_page=1"
+          if ! resp="$(gh api "${url}")"; then
+            # An API failure is NOT a green light: fall back to the gates.
+            echo "::warning::CI proof lookup failed; the release will run the full gates instead"
+            echo "proven=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          run_id="$(jq -r '.workflow_runs[0].id // empty' <<<"${resp}")"
+          run_sha="$(jq -r '.workflow_runs[0].head_sha // empty' <<<"${resp}")"
+          if [[ -n "${run_id}" && "${run_sha}" == "${SHA}" ]]; then
+            echo "Reusing successful push-to-main CI run ${run_id} (${SHA})"
+            echo "proven=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No successful push-to-main CI run for ${SHA}; the release will run the full gates"
+            echo "proven=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # ---------------------------------------------------------------------------
+  # The repo's own gates, skipped only when ci-proof found a successful
+  # push-to-main run for the exact tagged commit. The fallback must also run
+  # when the ci-proof job itself fails: a lookup outage is not a green light.
+  # ---------------------------------------------------------------------------
+  gates:
+    needs: [preflight, ci-proof]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.ci-proof.outputs.proven != 'true' }}
+    uses: ./.github/workflows/ci.yaml
+
+  # ---------------------------------------------------------------------------
+  # Build once, publish from the artifact. A re-run after a later step failed
+  # ("Re-run failed jobs") must publish the SAME bytes, so the build is its own
+  # job and hatchling is pinned in python/pyproject.toml.
+  # ---------------------------------------------------------------------------
+  build:
+    needs: [preflight, ci-proof, gates]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && (needs.ci-proof.outputs.proven == 'true' || needs.gates.result == 'success') }}
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      # The tag and the distribution must agree: PyPI versions are immutable,
+      # so a mismatch here would publish a version nobody asked for.
+      - name: Check the tag matches the package version
+        run: |
+          set -euo pipefail
+          declared="$(python -c 'import tomllib; print(tomllib.load(open("python/pyproject.toml", "rb"))["project"]["version"])')"
+          if [[ "v${declared}" != "${GITHUB_REF_NAME}" ]]; then
+            echo "::error::python/pyproject.toml declares ${declared}, the tag is ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+
+      - name: Build the sdist and wheel
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check build==1.6.1
+          python -m build --outdir dist python/
+
+      # The packaging gate: a wheel that installs but cannot be imported (a
+      # distribution-name or metadata desync) must not reach PyPI. Dependencies
+      # resolve from the index, as they will for a consumer.
+      - name: Import the built wheel
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          python -m venv /tmp/wheel
+          /tmp/wheel/bin/pip install --quiet --disable-pip-version-check dist/*.whl
+          got="$(/tmp/wheel/bin/python -c 'import gearbox; print(gearbox.__version__)')"
+          if [[ "$got" != "$version" ]]; then
+            echo "::error::the wheel imports gearbox.__version__ ${got}, the tag is ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Publish. Proceeds ONLY with CI evidence for the exact tagged commit (and
+  # preflight's on-main proof): either ci-proof proved it, or the fallback
+  # gates ran and succeeded.
+  #
+  # ORDER MATTERS: the Release is created before the immutable PyPI upload, and
+  # only files whose digests are not already on PyPI are uploaded, so a failure
+  # after publishing is repairable by re-running.
+  # ---------------------------------------------------------------------------
+  publish:
+    needs: [preflight, build, ci-proof, gates]
+    # Explicit `if:` replaces the implicit success() requirement, so the build
+    # result must be named: a failed wheel build must never reach the publish
+    # job's contents/id-token scopes.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub Release and attach the artifacts
+      id-token: write # PyPI trusted publishing and attestations
+    environment:
+      name: pypi
+      url: https://pypi.org/p/steadfast-gearbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: dist
+          path: dist
+
+      # Created first, and idempotently: the PyPI upload is immutable, so the
+      # Release must already exist for a re-run to repair a later failure.
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" --verify-tag --generate-notes
+          fi
+
+      # Only 404 means absent. 200 compares each file's digest: matching files
+      # are skipped, missing ones staged, a mismatch is fatal. Anything else
+      # (429, 5xx, network) is fatal too -- never publish blind.
+      - name: Plan the PyPI upload
+        id: plan
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          body="$(mktemp)"
+          code="$(curl -sS -o "$body" -w '%{http_code}' --connect-timeout 10 --max-time 30 \
+            "https://pypi.org/pypi/steadfast-gearbox/${version}/json")" || {
+              echo "::error::PyPI lookup failed; refusing to publish blind"
+              exit 1
+            }
+          plan="$(scripts/pypi-plan.sh "$code" "$body" dist)"
+          rm -rf staged && mkdir staged
+          if [[ -n "$plan" ]]; then
+            while IFS= read -r name; do cp "dist/$name" staged/; done <<<"$plan"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "Every built file is already on PyPI with matching digests."
+          fi
+
+      - name: Publish to PyPI
+        if: steps.plan.outputs.publish == 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: staged/
+          attestations: true
+
+      - name: Attach the sdist and wheel to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${GITHUB_REF_NAME}" --clobber dist/*

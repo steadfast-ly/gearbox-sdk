@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+from pydantic import ValidationError
+
+from gearbox import (
+    CacheMarkerTtl,
+    Call,
+    CallRequest,
+    CallState,
+    ContentBlockType,
+    GearboxError,
+    MessageRole,
+    PolicyDeniedError,
+    UsageReport,
+    WebhookEvent,
+    WebhookEventType,
+)
+from gearbox._gen.models import ContentReadRole, OperatorDisable
+
+from .conftest import call_payload, problem_payload
+
+
+def test_request_models_refuse_unknown_members() -> None:
+    with pytest.raises(ValidationError):
+        CallRequest.model_validate(
+            {
+                "model": {"alias": "claude"},
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+                "unknown": True,
+            }
+        )
+
+
+def test_request_models_refuse_caller_mistakes() -> None:
+    base = {
+        "model": {"alias": "claude"},
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+    }
+    for change in (
+        {"repairs": 4},
+        {"temperature": 3},
+        {"top_p": -0.1},
+        {"max_tokens": 0},
+        {"deadline_seconds": 0},
+        {"session": ""},
+        {"delivery": "later"},
+        {"tool_choice": "future"},
+        {"thinking": {"budget_tokens": 0}},
+    ):
+        with pytest.raises(ValidationError):
+            CallRequest.model_validate({**base, **change})
+
+
+def test_request_model_ref_is_exactly_one_shape() -> None:
+    for model in (
+        {"alias": "claude"},
+        {"family": "claude", "version": "v1", "provider": "anthropic"},
+        {"deployment": "anthropic-prod"},
+    ):
+        request = CallRequest(
+            model=model,
+            messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+        )
+        assert request.model_dump(mode="json", exclude_none=True)["model"] == model
+    with pytest.raises(ValidationError):
+        CallRequest(
+            model={"alias": "claude", "family": "claude"},
+            messages=[],
+        )
+
+
+def test_closed_request_enums_refuse_unknown_values() -> None:
+    for enum, value in (
+        (MessageRole, "system"),
+        (ContentBlockType, "future"),
+        (CacheMarkerTtl, "bogus"),
+    ):
+        with pytest.raises(ValueError):
+            enum(value)
+
+
+def test_open_response_enums_keep_unknown_values() -> None:
+    call = Call.model_validate(
+        call_payload(
+            state="future_state",
+            flags=["future_flag"],
+            stop_reason="future_stop",
+            extra_field={"kept": True},
+        )
+    )
+    assert isinstance(call.state, CallState)
+    assert call.state == "future_state"
+    assert not call.state.is_known()
+    assert not call.state.terminal()
+    assert call.flags[0] == "future_flag"
+    assert not call.flags[0].is_known()
+    assert call.stop_reason is not None and not call.stop_reason.is_known()
+    assert call.model_extra == {"extra_field": {"kept": True}}
+
+
+def test_open_enum_helpers() -> None:
+    assert CallState.SUCCEEDED.is_known()
+    assert CallState.SUCCEEDED.terminal()
+    assert CallState.FAILED.terminal()
+    assert CallState.CANCELLED.terminal()
+    assert not CallState.RUNNING.terminal()
+    assert not CallState("future_state").terminal()
+    assert CallState.known_values() == {
+        "accepted",
+        "running",
+        "waiting",
+        "succeeded",
+        "failed",
+        "cancelled",
+    }
+    assert WebhookEventType.CALL_SUCCEEDED == "call.succeeded"
+    assert WebhookEventType.CALL_SUCCEEDED.is_known()
+
+
+def test_the_content_read_server_gap_enum_is_open() -> None:
+    assert ContentReadRole("future").is_known() is False
+
+
+def test_response_models_keep_unknown_fields() -> None:
+    call = Call.model_validate(call_payload(future_member={"a": 1}))
+    assert call.model_extra == {"future_member": {"a": 1}}
+
+
+def test_failed_call_error_maps_to_the_typed_class() -> None:
+    call = Call.model_validate(
+        call_payload(state="failed", error=problem_payload("policy_denied", 403))
+    )
+    assert isinstance(call.error, PolicyDeniedError)
+    assert call.error.problem_type == "policy_denied"
+    assert call.error.status == 403
+
+
+def test_failed_call_unknown_error_type_is_the_base_class() -> None:
+    call = Call.model_validate(
+        call_payload(
+            state="failed",
+            error={
+                "type": "https://steadfast-ly.github.io/gearbox-sdk/problems/schema_rejected",
+                "title": "Schema rejected",
+                "status": 422,
+            },
+        )
+    )
+    assert type(call.error) is GearboxError
+    assert call.error is not None
+    assert call.error.problem_type == "schema_rejected"
+
+
+def test_request_serialisation_uses_wire_names_and_omits_unset_defaults() -> None:
+    request = CallRequest(
+        model={"alias": "claude"},
+        messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+        delivery="async",
+    )
+    payload = request.model_dump(mode="json", by_alias=True, exclude_none=True, exclude_unset=True)
+    assert payload == {
+        "model": {"alias": "claude"},
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+        "delivery": "async",
+    }
+
+
+def test_response_aliases_round_trip_the_wire_name() -> None:
+    report = UsageReport.model_validate(
+        {
+            "caller": "caller",
+            "from": "2026-01-01T00:00:00Z",
+            "to": "2026-01-02T00:00:00Z",
+            "days": [],
+        }
+    )
+    assert report.from_ == datetime(2026, 1, 1, tzinfo=UTC)
+    assert report.model_dump(by_alias=True, exclude_none=True)["from"] == datetime(
+        2026, 1, 1, tzinfo=UTC
+    )
+
+    event = WebhookEvent.model_validate(
+        {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "schemaVersion": 1,
+            "type": "call.succeeded",
+            "caller": "caller",
+            "occurredAt": "2026-01-01T00:00:00Z",
+            "call": call_payload(),
+        }
+    )
+    assert event.occurred_at == datetime(2026, 1, 1, tzinfo=UTC)
+
+    disable = OperatorDisable.model_validate(
+        {
+            "deployment": "d",
+            "credential_revision": "r",
+            "disabled_at": "2026-01-01T00:00:00Z",
+            "class": "auth",
+            "reason": "denied",
+            "probe_due_at": "2026-01-01T01:00:00Z",
+            "trial_open": False,
+        }
+    )
+    assert disable.model_dump(by_alias=True)["class"] == "auth"

@@ -1,0 +1,10 @@
+/site/
+/docs/reference/api/
+/dist/
+/python/dist/
+__pycache__/
+*.egg-info/
+.venv/
+*.test
+.ruff_cache/
+.pytest_cache/
