@@ -15,8 +15,8 @@ of their own.
 | --- | --- |
 | Base URL | `https://gearbox.example.com` on the ingress listener, or `https://<gearbox-service>:<port>` in-cluster; [your platform team](getting-admitted.md) gives you the in-cluster host and port. |
 | Token audience | `gearbox.<instance>` — a projected ServiceAccount token must be minted for the environment's Instance audience. |
-| CA bundle | In-cluster Instances use a private CA; mount the Instance's CA bundle and trust it in your HTTP transport ([Kubernetes](kubernetes.md)). The ingress listener presents a public certificate, so no CA bundle is needed. |
-| Alias names | The Instance configures which Aliases each Caller may use. Keep the same alias names in every environment so code does not change. |
+| CA bundle | In-cluster Instances use a private CA; mount the Instance's CA bundle and trust it in your HTTP transport ([Kubernetes](kubernetes.md), [Trusting a private CA](private-ca.md)). The ingress listener normally presents a public certificate, so no CA bundle is needed. |
+| Alias names | The Instance configures which Aliases each Caller may use. Keep the same alias names in every environment so code does not change; the examples read the alias from `GBX_ALIAS`. |
 | Day caps | Each environment sets its own caps per Caller, optionally per Alias or Selector. A rule-admitted preview has no day cap unless the platform adds one for that exact namespace name. |
 | Credentials | Each environment supplies or holds its own provider credentials; `credential_providers` and `instance_credentials` are per Instance. |
 

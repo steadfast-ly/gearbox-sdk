@@ -20,7 +20,7 @@ def main() -> None:
             idempotency_key = gearbox.new_idempotency_key()
             print(f"Idempotency-Key: {idempotency_key}", file=sys.stderr)
         request = CallRequest(
-            model={"alias": "chat"},
+            model={"alias": os.environ["GBX_ALIAS"]},
             messages=[
                 Message(
                     role="user",

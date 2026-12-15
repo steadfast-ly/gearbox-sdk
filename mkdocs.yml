@@ -28,6 +28,9 @@ theme:
     - content.code.copy
     - search.highlight
 
+hooks:
+  - tools/mkdocs_pinned.py
+
 markdown_extensions:
   - admonition
   - attr_list
@@ -78,6 +81,7 @@ nav:
   - Guides:
       - Adopting Gearbox: guides/adopting.md
       - Kubernetes: guides/kubernetes.md
+      - Trusting a private CA: guides/private-ca.md
       - Getting admitted: guides/getting-admitted.md
       - Static keys: guides/static-keys.md
       - Other languages (HTTP): guides/http.md

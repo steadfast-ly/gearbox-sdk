@@ -15,8 +15,9 @@ Gearbox is an LLM gateway. One **Call** is one model request, accepted at
 or `output`. The API is native `/v1` with RFC 9457 problem documents: there is
 no streaming and no OpenAI- or Anthropic-compatible endpoint.
 
+Skill: https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md ·
 Docs: https://steadfast-ly.github.io/gearbox-sdk/ ·
-OpenAPI: https://github.com/steadfast-ly/gearbox-sdk/blob/main/api/openapi.yaml ·
+OpenAPI: https://steadfast-ly.github.io/gearbox-sdk/openapi.yaml ·
 Problem types: https://steadfast-ly.github.io/gearbox-sdk/problems/
 
 ## Get from the human, never invent
@@ -46,7 +47,9 @@ https://steadfast-ly.github.io/gearbox-sdk/guides/getting-admitted/ .
 ## Install
 
 No tagged release yet: install the version given on the Installing page:
-https://steadfast-ly.github.io/gearbox-sdk/guides/installing/ .
+https://steadfast-ly.github.io/gearbox-sdk/guides/installing/ . The site serves
+this skill and the OpenAPI document from the same pinned SDK; after the first
+release, pin to the release tag instead of `main`.
 
 ## Minimal Call
 
@@ -69,6 +72,14 @@ import (
 )
 
 func main() {
+	alias := os.Getenv("GBX_ALIAS")
+	if alias == "" {
+		log.Fatal("GBX_ALIAS must be set")
+	}
+	key := os.Getenv("GBX_IDEMPOTENCY_KEY")
+	if key == "" {
+		log.Fatal("GBX_IDEMPOTENCY_KEY must be set per logical operation")
+	}
 	client, err := gearbox.New(
 		os.Getenv("GBX_URL"),
 		gearbox.StaticToken(os.Getenv("GBX_API_KEY")),
@@ -76,13 +87,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	key := os.Getenv("GBX_IDEMPOTENCY_KEY")
-	if key == "" {
-		log.Fatal("GBX_IDEMPOTENCY_KEY must be set per logical operation")
-	}
 	text := "Reply with one short sentence."
 	result, err := client.Run(context.Background(), &gearbox.CallRequest{
-		Model: gearbox.Alias(os.Getenv("GBX_ALIAS")),
+		Model: gearbox.Alias(alias),
 		Messages: []gearbox.Message{{
 			Role:    gearbox.MessageRoleUser,
 			Content: []gearbox.ContentBlock{{Type: gearbox.ContentBlockTypeText, Text: &text}},
@@ -130,9 +137,15 @@ import os
 import gearbox
 from gearbox import CallRequest, ContentBlock, Message
 
+alias = os.environ.get("GBX_ALIAS", "").strip()
+if not alias:
+    raise SystemExit("GBX_ALIAS must be set")
+idempotency_key = os.environ.get("GBX_IDEMPOTENCY_KEY", "").strip()
+if not idempotency_key:
+    raise SystemExit("GBX_IDEMPOTENCY_KEY must be set per logical operation")
 with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as client:
     request = CallRequest(
-        model={"alias": os.environ["GBX_ALIAS"]},
+        model={"alias": alias},
         messages=[
             Message(
                 role="user",
@@ -141,14 +154,14 @@ with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as c
         ],
     )
     try:
-        result = client.run(request, idempotency_key=os.environ["GBX_IDEMPOTENCY_KEY"])
+        result = client.run(request, idempotency_key=idempotency_key)
     except gearbox.GearboxError as error:
         print(f"{error.problem_type} ({error.status}): {error.detail}")
         raise SystemExit(1) from error
     print(f"charge: {result.call.charge} micro-USD")
     if result.call.state != "succeeded":
         if result.call.error is not None:
-            code = result.call.error.type.rsplit("/", 1)[-1]
+            code = result.call.error.problem_type
             if code == "policy_denied":
                 print("policy_denied: check the alias and policy")
             else:

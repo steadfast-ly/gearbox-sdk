@@ -98,7 +98,8 @@ file with a static key; see [Static keys](static-keys.md).
 
 Both snippets load the CA bundle once at startup: a CA rotation needs a bundle
 that trusts both the old and new CA during the switch, and a pod restart to
-pick up the new bundle.
+pick up the new bundle. For curl, Node/TypeScript and the static-key plus
+private-CA combination, see [Trusting a private CA](private-ca.md).
 
 ## Egress NetworkPolicy
 
@@ -155,10 +156,15 @@ The complete example lives in
 the Go program [`main.go`](https://github.com/steadfast-ly/gearbox-sdk/blob/main/docs/examples/kubernetes/main.go)
 and the Python script [`client.py`](https://github.com/steadfast-ly/gearbox-sdk/blob/main/docs/examples/kubernetes/client.py).
 The example is a Job because it runs one Call and exits; a long-running service
-uses the same volumes, environment and ServiceAccount in its Deployment. Each
-program reads `GBX_URL`, `GBX_TOKEN_FILE` and `GBX_CA_FILE`, reads an optional
-`GBX_IDEMPOTENCY_KEY` (a key persisted per unit of work) or generates one and
-prints it to stderr, and makes one Call against the alias `chat`.
+uses the same volumes, environment and ServiceAccount in its Deployment. The
+Job sets `GBX_ALIAS` to `<alias>` and `GBX_IDEMPOTENCY_KEY` to
+`<unit-of-work-key>`: a Job can start a replacement pod even with
+`backoffLimit: 0`, and the persisted key makes a replacement pod or a manual
+rerun replay the same Call instead of creating a second one. Replace both
+placeholders with the platform-given alias and a key persisted per unit of
+work; when `GBX_IDEMPOTENCY_KEY` is empty the program generates one and prints
+it to stderr. Each program reads `GBX_URL`, `GBX_TOKEN_FILE` and `GBX_CA_FILE`
+and makes one Call against `GBX_ALIAS`.
 
 `networkpolicy-egress.yaml` is only for a namespace that already has
 default-deny egress: an Egress NetworkPolicy makes the selected pods
@@ -198,10 +204,17 @@ spec:
           env:
             - name: GBX_URL
               value: "https://<gearbox-service>:<port>"
+            - name: GBX_ALIAS
+              value: "<alias>"
             - name: GBX_TOKEN_FILE
               value: /var/run/secrets/gearbox/token/token
             - name: GBX_CA_FILE
               value: /etc/gearbox/ca/ca.crt
+            # A Job can start a replacement pod even with backoffLimit 0; the
+            # persisted key makes a replacement or manual rerun replay the same
+            # Call instead of creating a second one.
+            - name: GBX_IDEMPOTENCY_KEY
+              value: "<unit-of-work-key>"
           volumeMounts:
             - name: gearbox-token
               mountPath: /var/run/secrets/gearbox/token

@@ -39,13 +39,15 @@ is rendered from that contract when the site is built.
    how previews are admitted.
 4. [Kubernetes](guides/kubernetes.md) — call from a pod with a projected
    ServiceAccount token and the Instance CA.
-5. [Getting admitted](guides/getting-admitted.md) — request access to an
+5. [Trusting a private CA](guides/private-ca.md) — configure Go, Python,
+   Node/TypeScript and curl for a private certificate.
+6. [Getting admitted](guides/getting-admitted.md) — request access to an
    Instance and learn what comes back.
-6. [Static keys](guides/static-keys.md) — authenticate from outside the
+7. [Static keys](guides/static-keys.md) — authenticate from outside the
    cluster.
-7. [Other languages (HTTP)](guides/http.md) — the raw flow in curl and
+8. [Other languages (HTTP)](guides/http.md) — the raw flow in curl and
    TypeScript.
-8. [Troubleshooting](guides/troubleshooting.md) — diagnose connection, auth
+9. [Troubleshooting](guides/troubleshooting.md) — diagnose connection, auth
    and Call failures.
 
 ## The contract is the source

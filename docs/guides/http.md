@@ -43,10 +43,16 @@ URI, `title`, or `detail`.
 
 ## curl
 
+The curl examples read the alias from `GBX_ALIAS` and include
+`--cacert "$GBX_CA_FILE"`. Omit `--cacert` when the endpoint presents a public
+certificate (the normal ingress listener); set it for a private certificate.
+See [Trusting a private CA](private-ca.md).
+
 ### Synchronous Call
 
 ```bash
 export GBX_URL="https://gearbox.example.com"
+export GBX_ALIAS="chat"
 export GBX_API_KEY="<your-api-key>"
 
 KEY=$(uuidgen)
@@ -55,8 +61,9 @@ curl -sS "$GBX_URL/v1/calls" \
   -H "Authorization: Bearer $GBX_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: $KEY" \
+  --cacert "$GBX_CA_FILE" \
   -d '{
-    "model": {"alias": "chat"},
+    "model": {"alias": "'"$GBX_ALIAS"'"},
     "messages": [
       {"role": "user", "content": [{"type": "text", "text": "Reply with one short sentence."}]}
     ]
@@ -67,6 +74,7 @@ curl -sS "$GBX_URL/v1/calls" \
 
 ```bash
 export GBX_URL="https://gearbox.example.com"
+export GBX_ALIAS="chat"
 export GBX_API_KEY="<your-api-key>"
 
 KEY=$(uuidgen)
@@ -75,8 +83,9 @@ curl -sS "$GBX_URL/v1/calls" \
   -H "Authorization: Bearer $GBX_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: $KEY" \
+  --cacert "$GBX_CA_FILE" \
   -d '{
-    "model": {"alias": "chat"},
+    "model": {"alias": "'"$GBX_ALIAS"'"},
     "delivery": "async",
     "messages": [
       {"role": "user", "content": [{"type": "text", "text": "Summarise this ticket."}]}
@@ -88,23 +97,33 @@ curl -sS "$GBX_URL/v1/calls" \
 
 ```bash
 export GBX_URL="https://gearbox.example.com"
+export GBX_ALIAS="chat"
 export GBX_API_KEY="<your-api-key>"
 export CALL_ID="<call-id>"
 
 curl -sS "$GBX_URL/v1/calls/$CALL_ID" \
+  --cacert "$GBX_CA_FILE" \
   -H "Authorization: Bearer $GBX_API_KEY"
 ```
 
 ## TypeScript
 
 Node 20+; save as `call.mts` (top-level await needs ES modules) and run with
-`npx tsx call.mts`, or compile with `tsc`. `fetch` and `crypto.randomUUID` are
-built in, with no runtime dependencies. Set `GBX_DELIVERY=async` to accept and
-poll, or leave it unset for synchronous delivery with a poll if the wait
-returns `202`. `GBX_IDEMPOTENCY_KEY` supplies a persisted key (an empty value
-is treated as unset); `GBX_WAIT_SECONDS` (default 300) bounds polling. The
-create fetch has its own timeout, and each poll fetch is aborted at the
-remaining `GBX_WAIT_SECONDS` deadline.
+`npx --yes tsx call.mts` (this fetches `tsx` from npm), or compile with `tsc`.
+On Node >= 23.6 you can run `node call.mts` directly; Node 22.6–23.5 runs
+`node --experimental-strip-types call.mts`. `fetch` and `crypto.randomUUID`
+are built in, with no runtime dependencies. Set `GBX_DELIVERY=async` to accept
+and poll, or leave it unset for synchronous delivery with a poll if the wait
+returns `202`. `GBX_ALIAS` is the alias name to call. `GBX_IDEMPOTENCY_KEY`
+supplies a persisted key (an empty value is treated as unset);
+`GBX_WAIT_SECONDS` (default 300) bounds polling from the moment polling begins,
+not the create request. The create fetch times out after 30 seconds: the
+Instance's documented maximum synchronous wait (25 seconds by default) plus a
+5-second margin; a sync create that outlives it is retried with the same key,
+which replays the accepted Call. Each poll fetch is aborted at the remaining
+`GBX_WAIT_SECONDS` deadline. For a private CA, set
+`NODE_EXTRA_CA_CERTS=$GBX_CA_FILE`; see
+[Trusting a private CA](private-ca.md).
 
 ```ts
 function requireEnv(name: string): string {
@@ -124,6 +143,7 @@ function problemCode(type: string): string {
 const baseUrl = requireEnv("GBX_URL");
 const apiKey = requireEnv("GBX_API_KEY");
 const authorization = "Bearer " + apiKey;
+const alias = requireEnv("GBX_ALIAS");
 const delivery = process.env.GBX_DELIVERY === "async" ? "async" : "sync";
 const configuredKey = process.env.GBX_IDEMPOTENCY_KEY?.trim();
 const idempotencyKey = configuredKey || crypto.randomUUID();
@@ -136,10 +156,10 @@ const waitSeconds = Number(process.env.GBX_WAIT_SECONDS ?? "300");
 if (!Number.isFinite(waitSeconds) || waitSeconds <= 0) {
   throw new Error("GBX_WAIT_SECONDS must be a positive number");
 }
-const deadlineAt = Date.now() + waitSeconds * 1000;
 const maxCreateAttempts = 5;
 const maxPollErrors = 5;
-const createTimeoutMs = 30_000;
+const maxSyncWaitSeconds = 25;
+const createTimeoutMs = (maxSyncWaitSeconds + 5) * 1000;
 
 type Call = {
   id: string;
@@ -233,7 +253,7 @@ function terminal(state: string): boolean {
   return state === "succeeded" || state === "failed" || state === "cancelled";
 }
 
-async function pollCallLoop(callId: string): Promise<Call | null> {
+async function pollCallLoop(callId: string, deadlineAt: number): Promise<Call | null> {
   let consecutiveErrors = 0;
   let delay = 0;
   while (Date.now() < deadlineAt) {
@@ -301,8 +321,9 @@ async function pollCallLoop(callId: string): Promise<Call | null> {
 }
 
 async function pollCall(callId: string): Promise<Call | null> {
+  const deadlineAt = Date.now() + waitSeconds * 1000;
   try {
-    const call = await pollCallLoop(callId);
+    const call = await pollCallLoop(callId, deadlineAt);
     if (call === null) {
       resumeHint(callId);
     }
@@ -325,7 +346,7 @@ async function createCall(): Promise<CreateOutcome> {
           "Idempotency-Key": idempotencyKey,
         },
         body: JSON.stringify({
-          model: { alias: "chat" },
+          model: { alias: alias },
           delivery: delivery,
           messages: [
             {

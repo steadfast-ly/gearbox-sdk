@@ -17,10 +17,12 @@ Authorization: Bearer <key>
 ```
 
 The ingress listener refuses a ServiceAccount token, and the in-cluster
-listener refuses a static key. Each listener serves TLS; the ingress presents
-a public certificate, so clients trust it with normal system roots and need no
-CA bundle. Your platform team issues a key of at least 32 bytes for a
-static-key Caller.
+listener refuses a static key. Each listener serves TLS; the ingress normally
+presents a public certificate, so clients trust it with normal system roots
+and need no CA bundle. If your platform fronts the ingress with a private
+certificate, combine the static key with the CA bundle in
+[Trusting a private CA](private-ca.md). Your platform team issues a key of at
+least 32 bytes for a static-key Caller.
 
 ## Where the key lives
 
@@ -62,5 +64,6 @@ client = gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"])
 ```
 
 The client sends the key on every request and never follows a redirect, so the
-key cannot travel to another URL. See [Installing](installing.md) for the
-client install, and [Other languages (HTTP)](http.md) for the raw header.
+key cannot travel to another URL. Call examples read the alias name from
+`GBX_ALIAS`. See [Installing](installing.md) for the client install, and
+[Other languages (HTTP)](http.md) for the raw header.

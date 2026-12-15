@@ -8,7 +8,11 @@ release.
 
 ```sh
 go get github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713
+go mod tidy
 ```
+
+`go mod tidy` records the indirect dependencies' `go.sum` entries; a fresh
+module without it fails `go run` with a missing `go.sum` entry.
 
 The module is `github.com/steadfast-ly/gearbox-sdk`. The client is the
 `gearbox` package; `internal/gen` is generated from the vendored contract and
@@ -59,14 +63,17 @@ pip install 'steadfast-gearbox[pydantic-ai]'
 
 ## Agent skill
 
-No tagged release yet. Pin the skill file to the commit you installed — the
-commit SHA from `git ls-remote https://github.com/steadfast-ly/gearbox-sdk refs/heads/main`
-while pre-release, or a release tag once one exists — replacing `<commit>`:
+The site serves the skill file at
+https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md and the OpenAPI
+document at https://steadfast-ly.github.io/gearbox-sdk/openapi.yaml, matching
+this page's pinned SDK. No tagged release exists yet: these URLs track the
+pinned pre-release SDK. After the first release, pin to the release tag
+instead of `main`.
 
 ```sh
 mkdir -p .claude/skills/gearbox
 curl -fsSL \
-  "https://raw.githubusercontent.com/steadfast-ly/gearbox-sdk/<commit>/skills/gearbox/SKILL.md" \
+  "https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md" \
   -o .claude/skills/gearbox/SKILL.md
 ```
 

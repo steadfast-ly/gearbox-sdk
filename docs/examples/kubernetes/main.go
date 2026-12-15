@@ -46,7 +46,7 @@ func main() {
 
 	text := "Reply with one short sentence."
 	request := &gearbox.CallRequest{
-		Model: gearbox.Alias("chat"),
+		Model: gearbox.Alias(os.Getenv("GBX_ALIAS")),
 		Messages: []gearbox.Message{{
 			Role:    gearbox.MessageRoleUser,
 			Content: []gearbox.ContentBlock{{Type: gearbox.ContentBlockTypeText, Text: &text}},

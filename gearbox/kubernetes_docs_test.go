@@ -100,6 +100,7 @@ func TestKubernetesExampleProgramRuns(t *testing.T) {
 		t.Helper()
 		env := map[string]string{
 			"GBX_URL":        server.URL,
+			"GBX_ALIAS":      "chat",
 			"GBX_TOKEN_FILE": tokenFile,
 			"GBX_CA_FILE":    caFile,
 		}
@@ -367,6 +368,12 @@ func TestKubernetesExampleManifests(t *testing.T) {
 
 	if got := env["GBX_URL"]; !strings.Contains(got, "<gearbox-service>:<port>") {
 		t.Fatalf("GBX_URL = %q, want the in-cluster placeholder <gearbox-service>:<port>", got)
+	}
+	if got := env["GBX_ALIAS"]; got != "<alias>" {
+		t.Fatalf("GBX_ALIAS = %q, want placeholder <alias>", got)
+	}
+	if got := env["GBX_IDEMPOTENCY_KEY"]; got != "<unit-of-work-key>" {
+		t.Fatalf("GBX_IDEMPOTENCY_KEY = %q, want placeholder <unit-of-work-key>", got)
 	}
 
 	var tokenVolumeName string

@@ -33,6 +33,7 @@ var goDocPages = []struct {
 	{"../docs/guides/quickstart.md", 1},
 	{"../docs/guides/environments.md", 1},
 	{"../docs/guides/kubernetes.md", 1},
+	{"../docs/guides/private-ca.md", 1},
 	{"../docs/guides/static-keys.md", 1},
 	{"../skills/gearbox/SKILL.md", 1},
 	{"../docs/guides/agents.md", 0},

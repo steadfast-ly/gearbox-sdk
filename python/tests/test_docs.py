@@ -11,6 +11,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Address
@@ -551,6 +552,7 @@ def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
             env={
                 **os.environ,
                 "GBX_URL": server.url,
+                "GBX_ALIAS": "chat",
                 "GBX_TOKEN_FILE": str(token_file),
                 "GBX_CA_FILE": str(ca_file),
             },
@@ -570,6 +572,7 @@ def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
             env={
                 **os.environ,
                 "GBX_URL": server.url,
+                "GBX_ALIAS": "chat",
                 "GBX_TOKEN_FILE": str(token_file),
                 "GBX_CA_FILE": str(unrelated_ca),
             },
@@ -577,11 +580,77 @@ def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
             text=True,
             check=False,
         )
-        assert failed.returncode != 0
+        assert failed.returncode == 1
+        output = (failed.stdout + failed.stderr).lower()
+        assert "transport_error" in output
+        assert "certificate verify failed" in output or "certificate_verify_failed" in output
         assert calls == ["Bearer token-3"]
         assert len(call_keys) == 1
     finally:
         server.close()
+
+
+def test_private_ca_guide_python_uses_bundle(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    ca_file, cert_file, key_file = _generate_ca_and_leaf(tmp_path)
+    seen: list[tuple[str, str]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append((self.path, self.headers.get("Authorization", "")))
+            body = json.dumps(
+                {
+                    "revision": "r1",
+                    "structured_output": {
+                        "dialect": "json-schema-2020-12",
+                        "repairs": {"min": 0, "max": 3, "default": 1},
+                    },
+                    "models": [],
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    server = _TLSServer(Handler, cert_file, key_file)
+    try:
+        monkeypatch.setenv("GBX_URL", server.url)
+        monkeypatch.setenv("GBX_CA_FILE", str(ca_file))
+        monkeypatch.setenv("GBX_API_KEY", "api-key")
+        markdown = (ROOT / "docs" / "guides" / "private-ca.md").read_text(encoding="utf-8")
+        blocks = re.findall(r"```python\n(.*?)```", markdown, re.S)
+        assert len(blocks) == 1
+        namespace: dict[str, object] = {}
+        exec(compile(blocks[0], "private-ca.md", "exec"), namespace)
+        client = namespace["client"]
+        assert isinstance(client, gearbox.Client)
+        client.close()
+        assert seen == [("/v1/aliases", "Bearer api-key")]
+    finally:
+        server.close()
+
+
+def test_private_ca_guide_curl_uses_cacert() -> None:
+    markdown = (ROOT / "docs" / "guides" / "private-ca.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```bash\n(.*?)```", markdown, re.S)
+    assert blocks
+    commands = [args for block in blocks for args in _curl_commands(block)]
+    assert commands
+    for args in commands:
+        assert "--cacert" in args
+        cacert = args.index("--cacert")
+        assert args[cacert + 1] == "$GBX_CA_FILE"
+        method, used_path, headers, _body = _curl_request(args)
+        assert method == "GET"
+        assert used_path == "/v1/aliases"
+        assert "authorization" in {name.lower() for name in headers}
 
 
 def _load_spec() -> dict[str, object]:
@@ -656,6 +725,7 @@ def _validate_call_request(schema: dict[str, object], body: object, where: str) 
 def _ts_body_to_json(text: str) -> object:
     quoted = re.sub(r"([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)", r'\1"\2"\3', text)
     quoted = re.sub(r'("delivery"\s*:\s*)delivery\b', r'\1"sync"', quoted)
+    quoted = re.sub(r'("alias"\s*:\s*)alias\b', r'\1"chat"', quoted)
     quoted = re.sub(r",(\s*[}\]])", r"\1", quoted)
     return json.loads(quoted)
 
@@ -694,6 +764,8 @@ def _curl_request(args: list[str]) -> tuple[str, str, dict[str, str], str | None
             index += 2
         elif arg in ("-d", "--data", "--data-raw"):
             body = args[index + 1]
+            index += 2
+        elif arg == "--cacert":
             index += 2
         elif arg.startswith("-"):
             index += 1
@@ -936,19 +1008,46 @@ def _succeeded_call() -> dict[str, object]:
 def _node_command(tmp_path: Path) -> list[str]:
     node = shutil.which("node")
     if node is None:
-        pytest.skip("node is not installed")
+        pytest.fail("node >= 22.6 with TypeScript type stripping is required; node was not found")
+    try:
+        version = subprocess.run(
+            [node, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired as exc:
+        pytest.fail(f"node --version timed out: {exc.stdout!r} {exc.stderr!r}")
+    if version.returncode != 0:
+        pytest.fail(f"node --version failed: {version.stderr.strip()}")
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)\s*", version.stdout)
+    if match is None:
+        pytest.fail(f"cannot parse node version: {version.stdout.strip()!r}")
+    major, minor = int(match.group(1)), int(match.group(2))
+    if (major, minor) < (22, 6):
+        pytest.fail(
+            f"node >= 22.6 is required for TypeScript type stripping; found {version.stdout.strip()}"
+        )
+    flags = ["--experimental-strip-types"] if (major, minor) < (23, 6) else []
     probe = tmp_path / "probe.mts"
     probe.write_text("const value: number = 1;\nconsole.log(value);\n", encoding="utf-8")
-    for flags in ([], ["--experimental-strip-types"]):
+    try:
         result = subprocess.run(
             [node, *flags, str(probe)],
             capture_output=True,
             text=True,
             check=False,
+            timeout=30,
         )
-        if result.returncode == 0 and result.stdout.strip() == "1":
-            return [node, *flags]
-    pytest.skip("node does not support TypeScript type stripping")
+    except subprocess.TimeoutExpired as exc:
+        pytest.fail(f"node type-stripping probe timed out: {exc.stdout!r} {exc.stderr!r}")
+    if result.returncode != 0 or result.stdout.strip() != "1":
+        pytest.fail(
+            f"node {version.stdout.strip()} cannot run TypeScript type stripping: "
+            f"{result.stderr.strip() or result.stdout.strip()}"
+        )
+    return [node, *flags]
 
 
 def _run_ts_program(
@@ -968,18 +1067,27 @@ def _run_ts_program(
             **os.environ,
             "GBX_URL": server.url,
             "GBX_API_KEY": "test-key",
+            "GBX_ALIAS": "chat",
             "GBX_WAIT_SECONDS": "30",
             "GBX_DELIVERY": "sync",
             "GBX_IDEMPOTENCY_KEY": "",
             **(env or {}),
         }
-        completed = subprocess.run(
-            [*runner, str(script)],
-            env=run_env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            completed = subprocess.run(
+                [*runner, str(script)],
+                env=run_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired as exc:
+            stdout = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            stderr = exc.stderr.decode() if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            pytest.fail(
+                f"TypeScript scenario timed out after 30s\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            )
         requests = list(server.requests)
     finally:
         server.close()
@@ -1143,4 +1251,18 @@ def test_http_guide_typescript_poll_error_keeps_resume_hint(tmp_path: Path) -> N
         f"gave up waiting for Call {CALL_ID}; resume with GET /v1/calls/{CALL_ID}"
         in completed.stderr
     )
+    assert [request["method"] for request in requests] == ["POST", "GET"]
+
+
+def test_http_guide_typescript_poll_deadline_starts_after_create(tmp_path: Path) -> None:
+    def respond(method: str, path: str, headers: dict[str, str], body: bytes) -> ResponseTuple:
+        if method == "POST":
+            time.sleep(1.2)
+            return _json_response(202, call_payload("running"))
+        assert method == "GET"
+        assert path == f"/v1/calls/{CALL_ID}"
+        return _json_response(200, _succeeded_call())
+
+    completed, requests = _run_ts_program(tmp_path, respond, {"GBX_WAIT_SECONDS": "1"})
+    assert completed.returncode == 0, completed.stderr
     assert [request["method"] for request in requests] == ["POST", "GET"]

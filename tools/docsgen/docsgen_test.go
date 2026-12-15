@@ -298,6 +298,14 @@ func TestReferenceLinksResolve(t *testing.T) {
 	if err := generateProblems(entries, filepath.Join(root, "problems")); err != nil {
 		t.Fatalf("generate problems: %v", err)
 	}
+	if err := publishPinned(
+		filepath.Join(docsRoot, "skills", "gearbox", "SKILL.md"),
+		filepath.Join(root, "skill"),
+		specPath,
+		filepath.Join(root, "openapi.yaml"),
+	); err != nil {
+		t.Fatalf("publish pinned files: %v", err)
+	}
 
 	files := readTree(t, root)
 	anchors := map[string]map[string]bool{}
@@ -346,6 +354,14 @@ func TestAgentDocsLinksAndSkillFrontMatter(t *testing.T) {
 	if err := generateProblems(entries, filepath.Join(root, "problems")); err != nil {
 		t.Fatalf("generate problems: %v", err)
 	}
+	if err := publishPinned(
+		filepath.Join(docsRoot, "skills", "gearbox", "SKILL.md"),
+		filepath.Join(root, "skill"),
+		specPath,
+		filepath.Join(root, "openapi.yaml"),
+	); err != nil {
+		t.Fatalf("publish pinned files: %v", err)
+	}
 	files := readTree(t, root)
 
 	skillPath := filepath.Join(docsRoot, "skills", "gearbox", "SKILL.md")
@@ -385,12 +401,18 @@ func TestAgentDocsLinksAndSkillFrontMatter(t *testing.T) {
 	}{
 		{"skills/gearbox/SKILL.md", filepath.Join(docsRoot, "skills", "gearbox"), skill},
 		{"docs/guides/agents.md", "", ""},
+		{"docs/guides/installing.md", "", ""},
 	}
 	agentsData, err := os.ReadFile(filepath.Join(docsRoot, "docs", "guides", "agents.md"))
 	if err != nil {
 		t.Fatalf("read agents.md: %v", err)
 	}
 	agentPages[1].text = string(agentsData)
+	installingData, err := os.ReadFile(filepath.Join(docsRoot, "docs", "guides", "installing.md"))
+	if err != nil {
+		t.Fatalf("read installing.md: %v", err)
+	}
+	agentPages[2].text = string(installingData)
 
 	for _, page := range agentPages {
 		for _, raw := range siteURL.FindAllString(page.text, -1) {
@@ -401,7 +423,7 @@ func TestAgentDocsLinksAndSkillFrontMatter(t *testing.T) {
 			trimmed := strings.Trim(target, "/")
 			candidates := []string{"index.md"}
 			if trimmed != "" {
-				candidates = []string{trimmed + ".md", trimmed + "/index.md"}
+				candidates = []string{trimmed, trimmed + ".md", trimmed + "/index.md"}
 			}
 			found := false
 			for _, name := range candidates {
@@ -431,6 +453,35 @@ func TestAgentDocsLinksAndSkillFrontMatter(t *testing.T) {
 				t.Errorf("%s links to %s#%s, which does not exist", page.name, target, anchor)
 			}
 		}
+	}
+}
+
+// The site serves the skill and the OpenAPI document from the generated tree.
+func TestPinnedSiteFiles(t *testing.T) {
+	root := t.TempDir()
+	skillPath := filepath.Join(docsRoot, "skills", "gearbox", "SKILL.md")
+	if err := publishPinned(
+		skillPath,
+		filepath.Join(root, "skill"),
+		specPath,
+		filepath.Join(root, "openapi.yaml"),
+	); err != nil {
+		t.Fatalf("publish pinned files: %v", err)
+	}
+	files := readTree(t, root)
+	skill, err := os.ReadFile(skillPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files["skill/SKILL.md"] != string(skill) {
+		t.Error("skill/SKILL.md does not match skills/gearbox/SKILL.md")
+	}
+	spec, err := os.ReadFile(specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files["openapi.yaml"] != string(spec) {
+		t.Error("openapi.yaml does not match api/openapi.yaml")
 	}
 }
 

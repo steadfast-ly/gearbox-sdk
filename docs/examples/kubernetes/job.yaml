@@ -18,10 +18,17 @@ spec:
           env:
             - name: GBX_URL
               value: "https://<gearbox-service>:<port>"
+            - name: GBX_ALIAS
+              value: "<alias>"
             - name: GBX_TOKEN_FILE
               value: /var/run/secrets/gearbox/token/token
             - name: GBX_CA_FILE
               value: /etc/gearbox/ca/ca.crt
+            # A Job can start a replacement pod even with backoffLimit 0; the
+            # persisted key makes a replacement or manual rerun replay the same
+            # Call instead of creating a second one.
+            - name: GBX_IDEMPOTENCY_KEY
+              value: "<unit-of-work-key>"
           volumeMounts:
             - name: gearbox-token
               mountPath: /var/run/secrets/gearbox/token

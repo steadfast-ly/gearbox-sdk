@@ -15,8 +15,8 @@ pick the section for your language.
     [Static keys](static-keys.md) covers the ingress path,
     [Kubernetes](kubernetes.md) covers calling from a pod, and
     [Callers and authentication](../concepts/callers.md) covers both listeners.
-    The alias used below, `chat`, must be one your platform team configured for
-    your Caller; see [Environments](environments.md).
+    The examples read the alias from `GBX_ALIAS`; use one your platform team
+    configured for your Caller. See [Environments](environments.md).
 
 ## 1. Install the client
 
@@ -24,17 +24,18 @@ Follow [Installing](installing.md).
 
 ## 2. Set the connection settings
 
-The examples read `GBX_URL` and `GBX_API_KEY` from the environment:
+The examples read `GBX_URL`, `GBX_API_KEY` and `GBX_ALIAS` from the environment:
 
 ```sh
 export GBX_URL="https://gearbox.example.com"
+export GBX_ALIAS="chat"
 export GBX_API_KEY="<your-api-key>"
 ```
 
 For the in-cluster listener, use `https://<gearbox-service>:<port>` and set up
-the CA trust described in [Trust the Instance CA](kubernetes.md#trust-the-instance-ca)
-before running the example. Point the client at the projected token file
-instead of a static key.
+the CA trust described in [Trusting a private CA](private-ca.md) before running
+the example. Point the client at the projected token file instead of a static
+key.
 
 ## 3. Go
 
@@ -65,7 +66,7 @@ func main() {
 
 	text := "Reply with one short sentence."
 	request := &gearbox.CallRequest{
-		Model: gearbox.Alias("chat"),
+		Model: gearbox.Alias(os.Getenv("GBX_ALIAS")),
 		Messages: []gearbox.Message{{
 			Role:    gearbox.MessageRoleUser,
 			Content: []gearbox.ContentBlock{{Type: gearbox.ContentBlockTypeText, Text: &text}},
@@ -115,7 +116,7 @@ from gearbox import CallRequest, ContentBlock, Message
 
 with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as client:
     request = CallRequest(
-        model={"alias": "chat"},
+        model={"alias": os.environ["GBX_ALIAS"]},
         messages=[
             Message(
                 role="user",
