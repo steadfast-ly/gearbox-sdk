@@ -52,16 +52,13 @@ caPEM, err := os.ReadFile(os.Getenv("GBX_CA_FILE"))
 if err != nil {
 	log.Fatal(err)
 }
-roots, err := x509.SystemCertPool()
-if err != nil {
-	log.Fatal(err)
-}
+roots := x509.NewCertPool()
 if !roots.AppendCertsFromPEM(caPEM) {
 	log.Fatal("GBX_CA_FILE contains no certificate")
 }
 transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 
-client, err = gearbox.New(
+client, err := gearbox.New(
 	os.Getenv("GBX_URL"),
 	gearbox.TokenFile(os.Getenv("GBX_TOKEN_FILE")),
 	gearbox.WithTransport(transport),
@@ -75,6 +72,8 @@ Clone `http.DefaultTransport` rather than constructing a bare
 `&http.Transport{}`: the clone keeps the default proxy settings, dialer,
 timeouts, HTTP/2 support and connection pool, and replaces only the TLS root
 pool. A bare transport starts from zero values and silently drops all of them.
+The root pool trusts only the mounted private CA, matching the Python context
+below.
 
 ### Python
 
@@ -97,12 +96,23 @@ client = gearbox.Client(
 Pass the transport as `transport=`. On the ingress listener, replace the token
 file with a static key; see [Static keys](static-keys.md).
 
+Both snippets load the CA bundle once at startup: a CA rotation needs a bundle
+that trusts both the old and new CA during the switch, and a pod restart to
+pick up the new bundle.
+
 ## Egress NetworkPolicy
 
-If your namespace is default-deny, allow egress to the Gearbox namespace on the
-in-cluster port. A policy miss is a connect timeout, not an HTTP error. The
-Instance side must also admit your namespace or its labels; that is the
-NetworkPolicy half of [Getting admitted](getting-admitted.md).
+If your namespace already has default-deny egress, allow the app's pods egress
+to the Gearbox namespace on the Instance pod's in-cluster listener port. An
+Egress NetworkPolicy makes the selected pods egress-restricted, so apply it
+only where egress is already default-deny (otherwise you do not need it). A
+policy miss is a connect timeout, not an HTTP error. The Instance side must
+also admit your namespace or its labels; that is the NetworkPolicy half of
+[Getting admitted](getting-admitted.md).
+
+The policy port is the Instance pod's in-cluster listener container port
+(`<instance-pod-port>`), which can differ from the Service port in the base URL
+(`<port>`): a Service may map a different port to its target container port.
 
 ```yaml title="networkpolicy-egress.yaml"
 apiVersion: networking.k8s.io/v1
@@ -111,7 +121,9 @@ metadata:
   name: allow-gearbox-egress
   namespace: <your-namespace>
 spec:
-  podSelector: {}
+  podSelector:
+    matchLabels:
+      app: gearbox-example
   policyTypes:
     - Egress
   egress:
@@ -130,7 +142,7 @@ spec:
               kubernetes.io/metadata.name: <gearbox-namespace>
       ports:
         - protocol: TCP
-          port: <port>
+          port: <instance-pod-port>
 ```
 
 ## Full example
@@ -138,12 +150,20 @@ spec:
 The complete example lives in
 [`docs/examples/kubernetes/`](https://github.com/steadfast-ly/gearbox-sdk/tree/main/docs/examples/kubernetes):
 [`serviceaccount.yaml`](https://github.com/steadfast-ly/gearbox-sdk/blob/main/docs/examples/kubernetes/serviceaccount.yaml),
-[`deployment.yaml`](https://github.com/steadfast-ly/gearbox-sdk/blob/main/docs/examples/kubernetes/deployment.yaml),
+[`job.yaml`](https://github.com/steadfast-ly/gearbox-sdk/blob/main/docs/examples/kubernetes/job.yaml),
 [`networkpolicy-egress.yaml`](https://github.com/steadfast-ly/gearbox-sdk/blob/main/docs/examples/kubernetes/networkpolicy-egress.yaml),
 the Go program [`main.go`](https://github.com/steadfast-ly/gearbox-sdk/blob/main/docs/examples/kubernetes/main.go)
 and the Python script [`client.py`](https://github.com/steadfast-ly/gearbox-sdk/blob/main/docs/examples/kubernetes/client.py).
-Each program reads `GBX_URL`, `GBX_TOKEN_FILE` and `GBX_CA_FILE` and makes one
-Call against the alias `chat`.
+The example is a Job because it runs one Call and exits; a long-running service
+uses the same volumes, environment and ServiceAccount in its Deployment. Each
+program reads `GBX_URL`, `GBX_TOKEN_FILE` and `GBX_CA_FILE`, reads an optional
+`GBX_IDEMPOTENCY_KEY` (a key persisted per unit of work) or generates one and
+prints it to stderr, and makes one Call against the alias `chat`.
+
+`networkpolicy-egress.yaml` is only for a namespace that already has
+default-deny egress: an Egress NetworkPolicy makes the selected pods
+egress-restricted, so apply it only where egress is already default-deny
+(otherwise you do not need it).
 
 ### serviceaccount.yaml
 
@@ -155,27 +175,25 @@ metadata:
   namespace: <your-namespace>
 ```
 
-### deployment.yaml
+### job.yaml
 
-```yaml title="deployment.yaml"
-apiVersion: apps/v1
-kind: Deployment
+```yaml title="job.yaml"
+apiVersion: batch/v1
+kind: Job
 metadata:
-  name: app
+  name: gearbox-example
   namespace: <your-namespace>
 spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: app
+  backoffLimit: 0
   template:
     metadata:
       labels:
-        app: app
+        app: gearbox-example
     spec:
+      restartPolicy: Never
       serviceAccountName: <your-service-account>
       containers:
-        - name: app
+        - name: gearbox-example
           image: "<your-image>"
           env:
             - name: GBX_URL

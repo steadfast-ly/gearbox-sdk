@@ -1,5 +1,6 @@
 import os
 import ssl
+import sys
 
 import httpx
 
@@ -14,6 +15,10 @@ def main() -> None:
         token=gearbox.token_file(os.environ["GBX_TOKEN_FILE"]),
         transport=httpx.HTTPTransport(verify=verify),
     ) as client:
+        idempotency_key = os.environ.get("GBX_IDEMPOTENCY_KEY", "").strip()
+        if not idempotency_key:
+            idempotency_key = gearbox.new_idempotency_key()
+            print(f"Idempotency-Key: {idempotency_key}", file=sys.stderr)
         request = CallRequest(
             model={"alias": "chat"},
             messages=[
@@ -24,7 +29,7 @@ def main() -> None:
             ],
         )
         try:
-            result = client.run(request)
+            result = client.run(request, idempotency_key=idempotency_key)
         except gearbox.GearboxError as error:
             print(f"{error.problem_type} ({error.status}): {error.detail}")
             raise SystemExit(1) from error

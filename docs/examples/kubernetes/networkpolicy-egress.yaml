@@ -4,7 +4,9 @@ metadata:
   name: allow-gearbox-egress
   namespace: <your-namespace>
 spec:
-  podSelector: {}
+  podSelector:
+    matchLabels:
+      app: gearbox-example
   policyTypes:
     - Egress
   egress:
@@ -23,4 +25,4 @@ spec:
               kubernetes.io/metadata.name: <gearbox-namespace>
       ports:
         - protocol: TCP
-          port: <port>
+          port: <instance-pod-port>

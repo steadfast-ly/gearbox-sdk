@@ -6,10 +6,12 @@ import json
 import os
 import re
 import shlex
+import shutil
 import ssl
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -29,6 +31,7 @@ import gearbox
 import gearbox.client as gearbox_client_module
 
 from .conftest import (
+    CALL_ID,
     PROBLEM_BASE,
     ROOT,
     call_payload,
@@ -184,6 +187,30 @@ def _generate_ca_and_leaf(directory: Path) -> tuple[Path, Path, Path]:
     return ca_path, cert_path, key_path
 
 
+class _TLSServer:
+    def __init__(
+        self,
+        handler: type[http.server.BaseHTTPRequestHandler],
+        cert_file: Path,
+        key_file: Path,
+    ) -> None:
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+        self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def url(self) -> str:
+        return f"https://127.0.0.1:{self._server.server_port}"
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+
 class _WrappedMockTransport(httpx.BaseTransport):
     def __init__(self, inner: httpx.BaseTransport) -> None:
         self.inner = inner
@@ -301,7 +328,6 @@ def test_adopting_guide_snippets_run() -> None:
     ("page", "min_blocks"),
     [
         ("docs/guides/quickstart.md", 1),
-        ("docs/guides/environments.md", 1),
         ("docs/guides/static-keys.md", 1),
         ("docs/guides/agents.md", 0),
         ("skills/gearbox/SKILL.md", 1),
@@ -318,19 +344,73 @@ def test_integration_guide_snippets_run(
     monkeypatch.setenv("GBX_URL", "https://gearbox.example.com")
     monkeypatch.setenv("GBX_API_KEY", "api-key")
     monkeypatch.setenv("GBX_TOKEN_FILE", str(token_file))
-    if page.endswith("environments.md"):
-        ca_file, _, _ = _generate_ca_and_leaf(tmp_path)
-        monkeypatch.setenv("GBX_CA_FILE", str(ca_file))
-    else:
-        monkeypatch.delenv("GBX_CA_FILE", raising=False)
+    monkeypatch.delenv("GBX_CA_FILE", raising=False)
     interceptor = run_guide(ROOT / page, min_blocks=min_blocks)
-    if page.endswith("environments.md"):
-        assert len(interceptor.supplied) == 1
-        assert isinstance(interceptor.supplied[0], httpx.HTTPTransport)
-        assert len(interceptor.wrapped) == 1
-        assert interceptor.wrapped[0].requests == 1
-    else:
-        assert interceptor.supplied == []
+    assert interceptor.supplied == []
+
+
+def test_environments_guide_python_uses_ca(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    ca_file, cert_file, key_file = _generate_ca_and_leaf(tmp_path)
+    unrelated_dir = tmp_path / "unrelated"
+    unrelated_dir.mkdir()
+    unrelated_ca, _, _ = _generate_ca_and_leaf(unrelated_dir)
+    seen: list[tuple[str, str]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append((self.path, self.headers.get("Authorization", "")))
+            body = json.dumps(
+                {
+                    "revision": "r1",
+                    "structured_output": {
+                        "dialect": "json-schema-2020-12",
+                        "repairs": {"min": 0, "max": 3, "default": 1},
+                    },
+                    "models": [],
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    server = _TLSServer(Handler, cert_file, key_file)
+    try:
+        token_file = tmp_path / "token"
+        token_file.write_text("env-token\n", encoding="utf-8")
+        monkeypatch.setenv("GBX_URL", server.url)
+        monkeypatch.setenv("GBX_TOKEN_FILE", str(token_file))
+        monkeypatch.setenv("GBX_CA_FILE", str(ca_file))
+
+        markdown = (ROOT / "docs" / "guides" / "environments.md").read_text(encoding="utf-8")
+        blocks = re.findall(r"```python\n(.*?)```", markdown, re.S)
+        assert len(blocks) == 1
+        namespace: dict[str, object] = {}
+        exec(compile(blocks[0], "environments.md", "exec"), namespace)
+        client = namespace["client"]
+        assert isinstance(client, gearbox.Client)
+        client.close()
+        assert seen == [("/v1/aliases", "Bearer env-token")]
+
+        monkeypatch.setenv("GBX_CA_FILE", str(unrelated_ca))
+        bad_namespace: dict[str, object] = {}
+        try:
+            with pytest.raises(gearbox.TransportError):
+                exec(compile(blocks[0], "environments.md", "exec"), bad_namespace)
+        finally:
+            bad_client = bad_namespace.get("client")
+            if isinstance(bad_client, gearbox.Client):
+                bad_client.close()
+        assert seen == [("/v1/aliases", "Bearer env-token")]
+    finally:
+        server.close()
 
 
 def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
@@ -338,8 +418,12 @@ def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
     tmp_path: Path,
 ) -> None:
     ca_file, cert_file, key_file = _generate_ca_and_leaf(tmp_path)
+    unrelated_dir = tmp_path / "unrelated"
+    unrelated_dir.mkdir()
+    unrelated_ca, _, _ = _generate_ca_and_leaf(unrelated_dir)
     seen: list[str] = []
     calls: list[str] = []
+    call_keys: list[str] = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def _respond(self, payload: dict[str, object]) -> None:
@@ -366,6 +450,7 @@ def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
         def do_POST(self) -> None:
             assert self.path == "/v1/calls"
             calls.append(self.headers.get("Authorization", ""))
+            call_keys.append(self.headers.get("Idempotency-Key", ""))
             self._respond(
                 call_payload(
                     "succeeded",
@@ -378,16 +463,11 @@ def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
         def log_message(self, format: str, *args: object) -> None:
             return None
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
-    server.socket = context.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server = _TLSServer(Handler, cert_file, key_file)
     try:
         token_file = tmp_path / "token"
         token_file.write_text("token-1\n", encoding="utf-8")
-        monkeypatch.setenv("GBX_URL", f"https://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("GBX_URL", server.url)
         monkeypatch.setenv("GBX_TOKEN_FILE", str(token_file))
         monkeypatch.setenv("GBX_CA_FILE", str(ca_file))
 
@@ -407,24 +487,26 @@ def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
 
         assert seen == ["Bearer token-1", "Bearer token-2"]
 
-        untrusted = gearbox.Client(
-            f"https://127.0.0.1:{server.server_port}",
-            token=gearbox.token_file(str(token_file)),
-            transport=httpx.HTTPTransport(verify=ssl.create_default_context()),
-            retries=0,
-        )
+        monkeypatch.setenv("GBX_CA_FILE", str(unrelated_ca))
+        bad_namespace: dict[str, object] = {}
+        exec(compile(blocks[0], "kubernetes.md", "exec"), bad_namespace)
+        bad_client = bad_namespace["client"]
+        assert isinstance(bad_client, gearbox.Client)
         try:
             with pytest.raises(gearbox.TransportError):
-                untrusted.aliases()
+                bad_client.aliases()
         finally:
-            untrusted.close()
+            bad_client.close()
+        assert seen == ["Bearer token-1", "Bearer token-2"]
+        assert calls == []
 
+        monkeypatch.setenv("GBX_CA_FILE", str(ca_file))
         token_file.write_text("token-3\n", encoding="utf-8")
         completed = subprocess.run(
             [sys.executable, str(ROOT / "docs" / "examples" / "kubernetes" / "client.py")],
             env={
                 **os.environ,
-                "GBX_URL": f"https://127.0.0.1:{server.server_port}",
+                "GBX_URL": server.url,
                 "GBX_TOKEN_FILE": str(token_file),
                 "GBX_CA_FILE": str(ca_file),
             },
@@ -436,10 +518,26 @@ def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
         assert "hello" in completed.stdout
         assert "charge: 0 micro-USD" in completed.stdout
         assert calls == ["Bearer token-3"]
+        assert len(call_keys) == 1 and call_keys[0] != ""
+
+        token_file.write_text("token-4\n", encoding="utf-8")
+        failed = subprocess.run(
+            [sys.executable, str(ROOT / "docs" / "examples" / "kubernetes" / "client.py")],
+            env={
+                **os.environ,
+                "GBX_URL": server.url,
+                "GBX_TOKEN_FILE": str(token_file),
+                "GBX_CA_FILE": str(unrelated_ca),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert failed.returncode != 0
+        assert calls == ["Bearer token-3"]
+        assert len(call_keys) == 1
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
+        server.close()
 
 
 def _load_spec() -> dict[str, object]:
@@ -516,18 +614,6 @@ def _ts_body_to_json(text: str) -> object:
     quoted = re.sub(r'("delivery"\s*:\s*)delivery\b', r'\1"sync"', quoted)
     quoted = re.sub(r",(\s*[}\]])", r"\1", quoted)
     return json.loads(quoted)
-
-
-def _ts_problem_code(type_uri: str) -> str:
-    return type_uri.rstrip("/").rsplit("/", 1)[-1]
-
-
-def _ts_retryable_create(status: int, problem: dict[str, object]) -> bool:
-    if status == 429:
-        return _ts_problem_code(str(problem["type"])) != "budget_exceeded"
-    if status == 503 and "call_id" in problem:
-        return False
-    return status >= 500
 
 
 def _curl_commands(block: str) -> list[list[str]]:
@@ -711,19 +797,306 @@ def test_http_guide_curl_and_typescript_match_openapi() -> None:
     assert "call_id" in unavailable["description"]
     assert "call_id" in spec["paths"]["/v1/calls"]["post"]["description"]
 
-    ts_source = "\n".join(ts_blocks)
-    assert re.search(r'problemCode\(problem\.type\)\s*===\s*"budget_exceeded"', ts_source)
-    assert 'problem.type !== "budget_exceeded"' not in ts_source
-    assert "GBX_IDEMPOTENCY_KEY" in ts_source
-    assert "GBX_WAIT_SECONDS" in ts_source
-    assert 'response.headers.get("Location")' in ts_source
     assert (
         "budget_exceeded" in spec["components"]["responses"]["TooManyRequests"]["x-problem-types"]
     )
-    budget_problem = {
-        "type": f"{PROBLEM_BASE}/budget_exceeded",
-        "title": "Budget Exceeded",
-        "status": 429,
+
+
+ResponseTuple = tuple[int, dict[str, str], bytes]
+
+
+class _MockServer:
+    def __init__(
+        self,
+        respond: Callable[[str, str, dict[str, str], bytes], ResponseTuple],
+    ) -> None:
+        self.requests: list[dict[str, object]] = []
+        self._respond = respond
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _handle(self, method: str) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length) if length else b""
+                headers = {key.lower(): value for key, value in self.headers.items()}
+                outer.requests.append(
+                    {"method": method, "path": self.path, "headers": headers, "body": body}
+                )
+                status, response_headers, response_body = outer._respond(
+                    method, self.path, headers, body
+                )
+                self.send_response(status)
+                for key, value in response_headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(response_body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(response_body)
+                self.close_connection = True
+
+            def do_GET(self) -> None:
+                self._handle("GET")
+
+            def do_POST(self) -> None:
+                self._handle("POST")
+
+            def log_message(self, format: str, *args: object) -> None:
+                return None
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self._server.server_port}"
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+
+def _json_response(
+    status: int,
+    payload: dict[str, object],
+    headers: dict[str, str] | None = None,
+) -> ResponseTuple:
+    return (
+        status,
+        {"Content-Type": "application/json", **(headers or {})},
+        json.dumps(payload).encode(),
+    )
+
+
+def _problem(status: int, code: str, **extra: object) -> dict[str, object]:
+    return {
+        "type": f"{PROBLEM_BASE}/{code}",
+        "title": code.replace("_", " ").title(),
+        "status": status,
+        **extra,
     }
-    assert not _ts_retryable_create(429, budget_problem)
-    assert _ts_retryable_create(429, {**budget_problem, "type": f"{PROBLEM_BASE}/queue_full"})
+
+
+def _succeeded_call() -> dict[str, object]:
+    return call_payload(
+        "succeeded",
+        content=[{"type": "text", "text": "hello"}],
+        stop_reason="end_turn",
+        usage=USAGE,
+    )
+
+
+def _node_command(tmp_path: Path) -> list[str]:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    probe = tmp_path / "probe.mts"
+    probe.write_text("const value: number = 1;\nconsole.log(value);\n", encoding="utf-8")
+    for flags in ([], ["--experimental-strip-types"]):
+        result = subprocess.run(
+            [node, *flags, str(probe)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip() == "1":
+            return [node, *flags]
+    pytest.skip("node does not support TypeScript type stripping")
+
+
+def _run_ts_program(
+    tmp_path: Path,
+    respond: Callable[[str, str, dict[str, str], bytes], ResponseTuple],
+    env: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], list[dict[str, object]]]:
+    runner = _node_command(tmp_path)
+    markdown = (ROOT / "docs" / "guides" / "http.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```ts\n(.*?)```", markdown, re.S)
+    assert len(blocks) == 1
+    script = tmp_path / "call.mts"
+    script.write_text(blocks[0], encoding="utf-8")
+    server = _MockServer(respond)
+    try:
+        run_env = {
+            **os.environ,
+            "GBX_URL": server.url,
+            "GBX_API_KEY": "test-key",
+            "GBX_WAIT_SECONDS": "30",
+            "GBX_DELIVERY": "sync",
+            "GBX_IDEMPOTENCY_KEY": "",
+            **(env or {}),
+        }
+        completed = subprocess.run(
+            [*runner, str(script)],
+            env=run_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        requests = list(server.requests)
+    finally:
+        server.close()
+    return completed, requests
+
+
+def test_http_guide_typescript_terminal_200(tmp_path: Path) -> None:
+    def respond(method: str, path: str, headers: dict[str, str], body: bytes) -> ResponseTuple:
+        assert method == "POST"
+        assert path == "/v1/calls"
+        return _json_response(200, _succeeded_call())
+
+    completed, requests = _run_ts_program(
+        tmp_path, respond, {"GBX_IDEMPOTENCY_KEY": "persisted-key"}
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "hello" in completed.stdout
+    assert "charge: 0 micro-USD" in completed.stdout
+    assert len(requests) == 1
+    assert requests[0]["method"] == "POST"
+    assert requests[0]["headers"]["authorization"] == "Bearer test-key"
+    assert requests[0]["headers"]["idempotency-key"] == "persisted-key"
+
+
+def test_http_guide_typescript_polls_after_202(tmp_path: Path) -> None:
+    def respond(method: str, path: str, headers: dict[str, str], body: bytes) -> ResponseTuple:
+        if method == "POST":
+            assert path == "/v1/calls"
+            return _json_response(202, call_payload("running"))
+        assert method == "GET"
+        assert path == f"/v1/calls/{CALL_ID}"
+        return _json_response(200, _succeeded_call())
+
+    completed, requests = _run_ts_program(tmp_path, respond)
+    assert completed.returncode == 0, completed.stderr
+    assert [request["method"] for request in requests] == ["POST", "GET"]
+    assert requests[1]["path"] == f"/v1/calls/{CALL_ID}"
+
+
+def test_http_guide_typescript_503_location_polls_without_resending(tmp_path: Path) -> None:
+    def respond(method: str, path: str, headers: dict[str, str], body: bytes) -> ResponseTuple:
+        if method == "POST":
+            return (
+                503,
+                {
+                    "Content-Type": "application/problem+json",
+                    "Location": f"/v1/calls/{CALL_ID}",
+                },
+                json.dumps(_problem(503, "unavailable")).encode(),
+            )
+        assert method == "GET"
+        assert path == f"/v1/calls/{CALL_ID}"
+        return _json_response(200, _succeeded_call())
+
+    completed, requests = _run_ts_program(tmp_path, respond)
+    assert completed.returncode == 0, completed.stderr
+    assert [request["method"] for request in requests] == ["POST", "GET"]
+    assert sum(1 for request in requests if request["method"] == "POST") == 1
+    assert requests[1]["path"] == f"/v1/calls/{CALL_ID}"
+
+
+def test_http_guide_typescript_503_call_id_polls_without_resending(tmp_path: Path) -> None:
+    def respond(method: str, path: str, headers: dict[str, str], body: bytes) -> ResponseTuple:
+        if method == "POST":
+            return _json_response(503, _problem(503, "unavailable", call_id=CALL_ID))
+        assert method == "GET"
+        assert path == f"/v1/calls/{CALL_ID}"
+        return _json_response(200, _succeeded_call())
+
+    completed, requests = _run_ts_program(tmp_path, respond)
+    assert completed.returncode == 0, completed.stderr
+    assert [request["method"] for request in requests] == ["POST", "GET"]
+    assert sum(1 for request in requests if request["method"] == "POST") == 1
+    assert requests[1]["path"] == f"/v1/calls/{CALL_ID}"
+
+
+def test_http_guide_typescript_budget_exceeded_stops(tmp_path: Path) -> None:
+    def respond(method: str, path: str, headers: dict[str, str], body: bytes) -> ResponseTuple:
+        return _json_response(429, _problem(429, "budget_exceeded"), {"Retry-After": "3600"})
+
+    completed, requests = _run_ts_program(tmp_path, respond)
+    assert completed.returncode != 0
+    assert len(requests) == 1
+    assert requests[0]["method"] == "POST"
+    assert "budget_exceeded" in completed.stderr
+    assert "wait for the day cap to reset" in completed.stderr
+
+
+def test_http_guide_typescript_retries_create_with_same_key(tmp_path: Path) -> None:
+    posts = 0
+
+    def respond(method: str, path: str, headers: dict[str, str], body: bytes) -> ResponseTuple:
+        nonlocal posts
+        if method == "POST":
+            posts += 1
+            if posts == 1:
+                return _json_response(503, _problem(503, "unavailable"), {"Retry-After": "0"})
+            return _json_response(202, call_payload("running"))
+        assert method == "GET"
+        assert path == f"/v1/calls/{CALL_ID}"
+        return _json_response(200, _succeeded_call())
+
+    completed, requests = _run_ts_program(tmp_path, respond, {"GBX_IDEMPOTENCY_KEY": "   "})
+    assert completed.returncode == 0, completed.stderr
+    posts_seen = [request for request in requests if request["method"] == "POST"]
+    assert len(posts_seen) == 2
+    keys = [request["headers"]["idempotency-key"] for request in posts_seen]
+    assert keys[0] == keys[1]
+    assert keys[0] == keys[0].strip() and keys[0] != ""
+    assert re.fullmatch(r"[0-9a-f-]{36}", keys[0]) is not None
+    assert [request["method"] for request in requests] == ["POST", "POST", "GET"]
+
+
+def test_http_guide_typescript_poll_errors_keep_resume_hint(tmp_path: Path) -> None:
+    def respond(method: str, path: str, headers: dict[str, str], body: bytes) -> ResponseTuple:
+        if method == "POST":
+            return _json_response(202, call_payload("running"))
+        assert method == "GET"
+        assert path == f"/v1/calls/{CALL_ID}"
+        return _json_response(503, _problem(503, "unavailable"), {"Retry-After": "0"})
+
+    completed, requests = _run_ts_program(tmp_path, respond, {"GBX_WAIT_SECONDS": "30"})
+    assert completed.returncode != 0
+    assert (
+        f"gave up waiting for Call {CALL_ID}; resume with GET /v1/calls/{CALL_ID}"
+        in completed.stderr
+    )
+    assert sum(1 for request in requests if request["method"] == "POST") == 1
+    gets = [request for request in requests if request["method"] == "GET"]
+    assert len(gets) == 5
+    assert all(request["path"] == f"/v1/calls/{CALL_ID}" for request in gets)
+
+
+def test_http_guide_typescript_poll_body_read_failure_is_retried(tmp_path: Path) -> None:
+    gets = 0
+
+    def respond(method: str, path: str, headers: dict[str, str], body: bytes) -> ResponseTuple:
+        nonlocal gets
+        if method == "POST":
+            return _json_response(202, call_payload("running"))
+        gets += 1
+        if gets == 1:
+            return 200, {"Content-Type": "application/json"}, b"not json"
+        return _json_response(200, _succeeded_call())
+
+    completed, requests = _run_ts_program(tmp_path, respond)
+    assert completed.returncode == 0, completed.stderr
+    assert [request["method"] for request in requests] == ["POST", "GET", "GET"]
+    assert requests[1]["path"] == f"/v1/calls/{CALL_ID}"
+
+
+def test_http_guide_typescript_poll_error_keeps_resume_hint(tmp_path: Path) -> None:
+    def respond(method: str, path: str, headers: dict[str, str], body: bytes) -> ResponseTuple:
+        if method == "POST":
+            return _json_response(202, call_payload("running"))
+        return _json_response(403, _problem(403, "forbidden"))
+
+    completed, requests = _run_ts_program(tmp_path, respond)
+    assert completed.returncode != 0
+    assert (
+        f"gave up waiting for Call {CALL_ID}; resume with GET /v1/calls/{CALL_ID}"
+        in completed.stderr
+    )
+    assert [request["method"] for request in requests] == ["POST", "GET"]

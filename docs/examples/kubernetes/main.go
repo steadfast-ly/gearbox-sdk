@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/steadfast-ly/gearbox-sdk/gearbox"
 )
@@ -19,10 +20,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	roots, err := x509.SystemCertPool()
-	if err != nil {
-		log.Fatal(err)
-	}
+	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(caPEM) {
 		log.Fatal("GBX_CA_FILE contains no certificate")
 	}
@@ -37,6 +35,15 @@ func main() {
 		log.Fatal(err)
 	}
 
+	idempotencyKey := strings.TrimSpace(os.Getenv("GBX_IDEMPOTENCY_KEY"))
+	if idempotencyKey == "" {
+		idempotencyKey, err = gearbox.NewIdempotencyKey()
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Fprintf(os.Stderr, "Idempotency-Key: %s\n", idempotencyKey)
+	}
+
 	text := "Reply with one short sentence."
 	request := &gearbox.CallRequest{
 		Model: gearbox.Alias("chat"),
@@ -46,7 +53,7 @@ func main() {
 		}},
 	}
 
-	result, err := client.Run(context.Background(), request)
+	result, err := client.Run(context.Background(), request, gearbox.WithIdempotencyKey(idempotencyKey))
 	if err != nil {
 		var problem *gearbox.Error
 		if errors.As(err, &problem) {

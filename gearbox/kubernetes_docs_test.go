@@ -65,10 +65,12 @@ func TestKubernetesExampleProgramRuns(t *testing.T) {
 	var mu sync.Mutex
 	var requests []string
 	var auths []string
+	var keys []string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		auths = append(auths, r.Header.Get("Authorization"))
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
 		mu.Unlock()
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/calls" {
 			http.Error(w, "unexpected request", http.StatusNotFound)
@@ -94,23 +96,44 @@ func TestKubernetesExampleProgramRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := runGoProgram(t, string(source), map[string]string{
-		"GBX_URL":        server.URL,
-		"GBX_TOKEN_FILE": tokenFile,
-		"GBX_CA_FILE":    caFile,
-	})
-	if !strings.Contains(out, "charge: 0 micro-USD") {
-		t.Fatalf("program output = %q, want the Call charge", out)
+	run := func(extra map[string]string) {
+		t.Helper()
+		env := map[string]string{
+			"GBX_URL":        server.URL,
+			"GBX_TOKEN_FILE": tokenFile,
+			"GBX_CA_FILE":    caFile,
+		}
+		for key, value := range extra {
+			env[key] = value
+		}
+		out := runGoProgram(t, string(source), env)
+		if !strings.Contains(out, "charge: 0 micro-USD") {
+			t.Fatalf("program output = %q, want the Call charge", out)
+		}
 	}
+	run(nil)
 	mu.Lock()
 	gotRequests := append([]string(nil), requests...)
 	gotAuths := append([]string(nil), auths...)
+	gotKeys := append([]string(nil), keys...)
+	requests, auths, keys = nil, nil, nil
 	mu.Unlock()
 	if len(gotRequests) != 1 || gotRequests[0] != "POST /v1/calls" {
 		t.Fatalf("server requests = %v, want [POST /v1/calls]", gotRequests)
 	}
 	if len(gotAuths) != 1 || gotAuths[0] != "Bearer token-1" {
 		t.Fatalf("server saw Authorization %v, want [Bearer token-1]", gotAuths)
+	}
+	if len(gotKeys) != 1 || gotKeys[0] == "" {
+		t.Fatalf("server saw Idempotency-Key %v, want a generated key", gotKeys)
+	}
+
+	run(map[string]string{"GBX_IDEMPOTENCY_KEY": "persisted-key"})
+	mu.Lock()
+	gotKeys = append([]string(nil), keys...)
+	mu.Unlock()
+	if len(gotKeys) != 1 || gotKeys[0] != "persisted-key" {
+		t.Fatalf("server saw Idempotency-Key %v, want [persisted-key]", gotKeys)
 	}
 }
 
@@ -167,7 +190,6 @@ import (
 )
 
 func main() {
-	var client *gearbox.Client
 ` + blocks[0][1] + `	if _, err := client.Aliases(context.Background()); err != nil {
 		log.Fatal(err)
 	}
@@ -223,14 +245,20 @@ func main() {
 	}
 }
 
-type kubernetesDeployment struct {
+type kubernetesJob struct {
+	Kind     string `yaml:"kind"`
 	Metadata struct {
 		Name      string `yaml:"name"`
 		Namespace string `yaml:"namespace"`
 	} `yaml:"metadata"`
 	Spec struct {
-		Template struct {
+		BackoffLimit *int64 `yaml:"backoffLimit"`
+		Template     struct {
+			Metadata struct {
+				Labels map[string]string `yaml:"labels"`
+			} `yaml:"metadata"`
 			Spec struct {
+				RestartPolicy      string `yaml:"restartPolicy"`
 				ServiceAccountName string `yaml:"serviceAccountName"`
 				Containers         []struct {
 					Env []struct {
@@ -271,6 +299,9 @@ type kubernetesNetworkPolicy struct {
 		Namespace string `yaml:"namespace"`
 	} `yaml:"metadata"`
 	Spec struct {
+		PodSelector *struct {
+			MatchLabels map[string]string `yaml:"matchLabels"`
+		} `yaml:"podSelector"`
 		Egress []struct {
 			To []struct {
 				NamespaceSelector *struct {
@@ -306,18 +337,27 @@ func TestKubernetesExampleManifests(t *testing.T) {
 	}
 	read("serviceaccount.yaml", &sa)
 
-	var dep kubernetesDeployment
-	read("deployment.yaml", &dep)
+	var dep kubernetesJob
+	read("job.yaml", &dep)
+	if dep.Kind != "Job" {
+		t.Fatalf("example kind = %q, want Job", dep.Kind)
+	}
+	if dep.Spec.BackoffLimit == nil || *dep.Spec.BackoffLimit != 0 {
+		t.Fatalf("Job backoffLimit = %v, want 0", dep.Spec.BackoffLimit)
+	}
+	if dep.Spec.Template.Spec.RestartPolicy != "Never" {
+		t.Fatalf("Job restartPolicy = %q, want Never", dep.Spec.Template.Spec.RestartPolicy)
+	}
 
 	if sa.Metadata.Name != dep.Spec.Template.Spec.ServiceAccountName {
 		t.Fatalf("ServiceAccount name %q does not match deployment serviceAccountName %q", sa.Metadata.Name, dep.Spec.Template.Spec.ServiceAccountName)
 	}
 	if sa.Metadata.Namespace != dep.Metadata.Namespace {
-		t.Fatalf("ServiceAccount namespace %q does not match deployment namespace %q", sa.Metadata.Namespace, dep.Metadata.Namespace)
+		t.Fatalf("ServiceAccount namespace %q does not match job namespace %q", sa.Metadata.Namespace, dep.Metadata.Namespace)
 	}
 
 	if len(dep.Spec.Template.Spec.Containers) != 1 {
-		t.Fatalf("deployment has %d containers, want 1", len(dep.Spec.Template.Spec.Containers))
+		t.Fatalf("job has %d containers, want 1", len(dep.Spec.Template.Spec.Containers))
 	}
 	container := dep.Spec.Template.Spec.Containers[0]
 	env := make(map[string]string, len(container.Env))
@@ -351,7 +391,7 @@ func TestKubernetesExampleManifests(t *testing.T) {
 		}
 	}
 	if tokenVolumeName == "" {
-		t.Fatal("deployment has no projected ServiceAccount token volume")
+		t.Fatal("job has no projected ServiceAccount token volume")
 	}
 
 	mountPath := func(volume string) (string, bool) {
@@ -386,7 +426,7 @@ func TestKubernetesExampleManifests(t *testing.T) {
 		}
 	}
 	if caVolumeName == "" {
-		t.Fatal("deployment has no CA secret volume")
+		t.Fatal("job has no CA secret volume")
 	}
 	caMount, ok := mountPath(caVolumeName)
 	if !ok {
@@ -402,7 +442,15 @@ func TestKubernetesExampleManifests(t *testing.T) {
 	var policy kubernetesNetworkPolicy
 	read("networkpolicy-egress.yaml", &policy)
 	if policy.Metadata.Namespace != dep.Metadata.Namespace {
-		t.Fatalf("egress policy namespace %q does not match deployment namespace %q", policy.Metadata.Namespace, dep.Metadata.Namespace)
+		t.Fatalf("egress policy namespace %q does not match job namespace %q", policy.Metadata.Namespace, dep.Metadata.Namespace)
+	}
+	if policy.Spec.PodSelector == nil || len(policy.Spec.PodSelector.MatchLabels) == 0 {
+		t.Fatal("egress NetworkPolicy has no podSelector.matchLabels")
+	}
+	for key, value := range policy.Spec.PodSelector.MatchLabels {
+		if dep.Spec.Template.Metadata.Labels[key] != value {
+			t.Fatalf("egress NetworkPolicy podSelector %s=%q does not match job label %q", key, value, dep.Spec.Template.Metadata.Labels[key])
+		}
 	}
 	allowed := false
 	for _, rule := range policy.Spec.Egress {
@@ -414,14 +462,21 @@ func TestKubernetesExampleManifests(t *testing.T) {
 				continue
 			}
 			for _, p := range rule.Ports {
-				if p.Protocol == "TCP" && fmt.Sprint(p.Port) == "<port>" {
+				if p.Protocol != "TCP" {
+					continue
+				}
+				port := fmt.Sprint(p.Port)
+				if port == "<port>" {
+					t.Fatal("egress NetworkPolicy uses the Service port placeholder <port>; use <instance-pod-port>")
+				}
+				if port == "<instance-pod-port>" {
 					allowed = true
 				}
 			}
 		}
 	}
 	if !allowed {
-		t.Fatal("egress NetworkPolicy does not allow TCP <port> to the Gearbox namespace")
+		t.Fatal("egress NetworkPolicy does not allow TCP <instance-pod-port> to the Gearbox namespace")
 	}
 }
 
@@ -451,7 +506,7 @@ func TestKubernetesGuideYAMLMatchesExamples(t *testing.T) {
 			t.Fatalf("guide block %s differs from docs/examples/kubernetes/%s", name, name)
 		}
 	}
-	for _, name := range []string{"serviceaccount.yaml", "deployment.yaml", "networkpolicy-egress.yaml", "projected-token"} {
+	for _, name := range []string{"serviceaccount.yaml", "job.yaml", "networkpolicy-egress.yaml", "projected-token"} {
 		if !seen[name] {
 			t.Fatalf("kubernetes.md does not include %s", name)
 		}
@@ -479,11 +534,11 @@ func checkProjectedTokenExcerpt(t *testing.T, content string) {
 		t.Fatal("projected-token excerpt must be one projected volume with one serviceAccountToken source")
 	}
 	got := excerpt[0].Projected.Sources[0].ServiceAccountToken
-	data, err := os.ReadFile("../docs/examples/kubernetes/deployment.yaml")
+	data, err := os.ReadFile("../docs/examples/kubernetes/job.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var dep kubernetesDeployment
+	var dep kubernetesJob
 	if err := yaml.Unmarshal(data, &dep); err != nil {
 		t.Fatal(err)
 	}
@@ -497,10 +552,10 @@ func checkProjectedTokenExcerpt(t *testing.T, content string) {
 			}
 			want := source.ServiceAccountToken
 			if got.Audience != want.Audience || got.Path != want.Path || want.ExpirationSeconds == nil || got.ExpirationSeconds != *want.ExpirationSeconds {
-				t.Fatalf("projected-token excerpt %+v does not match deployment.yaml serviceAccountToken %+v", *got, *want)
+				t.Fatalf("projected-token excerpt %+v does not match job.yaml serviceAccountToken %+v", *got, *want)
 			}
 			return
 		}
 	}
-	t.Fatalf("deployment.yaml has no projected volume %q", excerpt[0].Name)
+	t.Fatalf("job.yaml has no projected volume %q", excerpt[0].Name)
 }

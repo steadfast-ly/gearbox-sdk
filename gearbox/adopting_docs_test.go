@@ -123,5 +123,5 @@ func snippetSource(block string) string {
 	}
 	return "package snippet\n\nimport (\n\t" + strings.Join(imports, "\n\t") +
 		"\n)\n\nvar (\n\tctx context.Context\n\tclient *gearbox.Client\n)\n\nfunc snippet() {\n" +
-		block + "\n}\n"
+		block + "\n\t_ = client\n}\n"
 }

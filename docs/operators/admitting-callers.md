@@ -81,6 +81,10 @@ authenticates but has no scopes and answers `403 forbidden`. Static-key Callers
 arrive through the ingress listener, admitted by
 `networkPolicy.ingressController.*`. Callers in default-deny namespaces also
 need egress to the Instance; see the [Kubernetes guide](../guides/kubernetes.md).
+Kubernetes label selectors cannot express prefix matches: a prefix (`*`) label
+rule needs a separate exact platform-controlled admission label on those
+namespaces, or a controller-maintained explicit namespace list in the
+NetworkPolicy.
 
 ## Static keys
 

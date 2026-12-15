@@ -101,8 +101,10 @@ Node 20+; save as `call.mts` (top-level await needs ES modules) and run with
 `npx tsx call.mts`, or compile with `tsc`. `fetch` and `crypto.randomUUID` are
 built in, with no runtime dependencies. Set `GBX_DELIVERY=async` to accept and
 poll, or leave it unset for synchronous delivery with a poll if the wait
-returns `202`. `GBX_IDEMPOTENCY_KEY` supplies a persisted key; `GBX_WAIT_SECONDS`
-(default 300) bounds polling.
+returns `202`. `GBX_IDEMPOTENCY_KEY` supplies a persisted key (an empty value
+is treated as unset); `GBX_WAIT_SECONDS` (default 300) bounds polling. The
+create fetch has its own timeout, and each poll fetch is aborted at the
+remaining `GBX_WAIT_SECONDS` deadline.
 
 ```ts
 function requireEnv(name: string): string {
@@ -123,8 +125,8 @@ const baseUrl = requireEnv("GBX_URL");
 const apiKey = requireEnv("GBX_API_KEY");
 const authorization = "Bearer " + apiKey;
 const delivery = process.env.GBX_DELIVERY === "async" ? "async" : "sync";
-const configuredKey = process.env.GBX_IDEMPOTENCY_KEY;
-const idempotencyKey = configuredKey ?? crypto.randomUUID();
+const configuredKey = process.env.GBX_IDEMPOTENCY_KEY?.trim();
+const idempotencyKey = configuredKey || crypto.randomUUID();
 if (!configuredKey) {
   // Real code derives or persists this key per unit of work, so a rerun
   // replays the same Call instead of accepting a second one.
@@ -137,6 +139,7 @@ if (!Number.isFinite(waitSeconds) || waitSeconds <= 0) {
 const deadlineAt = Date.now() + waitSeconds * 1000;
 const maxCreateAttempts = 5;
 const maxPollErrors = 5;
+const createTimeoutMs = 30_000;
 
 type Call = {
   id: string;
@@ -175,6 +178,14 @@ async function readProblem(response: Response): Promise<Problem> {
 
 function sleep(seconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+}
+
+function timeoutSignal(milliseconds: number): AbortSignal {
+  return AbortSignal.timeout(Math.max(1, Math.floor(milliseconds)));
+}
+
+function resumeHint(callId: string): void {
+  console.error(`gave up waiting for Call ${callId}; resume with GET /v1/calls/${callId}`);
 }
 
 function retryAfterSeconds(response: Response): number | null {
@@ -222,13 +233,19 @@ function terminal(state: string): boolean {
   return state === "succeeded" || state === "failed" || state === "cancelled";
 }
 
-async function pollCall(callId: string): Promise<Call | null> {
+async function pollCallLoop(callId: string): Promise<Call | null> {
   let consecutiveErrors = 0;
-  let delay = 1;
+  let delay = 0;
   while (Date.now() < deadlineAt) {
-    const remaining = (deadlineAt - Date.now()) / 1000;
-    await sleep(Math.min(delay, remaining));
-    if (Date.now() >= deadlineAt) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) {
+      break;
+    }
+    if (delay > 0) {
+      await sleep(Math.min(delay, remaining / 1000));
+    }
+    const left = deadlineAt - Date.now();
+    if (left <= 0) {
       break;
     }
     let response: Response;
@@ -236,6 +253,7 @@ async function pollCall(callId: string): Promise<Call | null> {
       response = await fetch(`${baseUrl}/v1/calls/${callId}`, {
         method: "GET",
         headers: { Authorization: authorization },
+        signal: timeoutSignal(left),
       });
     } catch (error) {
       consecutiveErrors += 1;
@@ -246,8 +264,18 @@ async function pollCall(callId: string): Promise<Call | null> {
       continue;
     }
     if (response.ok) {
+      let call: Call;
+      try {
+        call = (await response.json()) as Call;
+      } catch (error) {
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= maxPollErrors) {
+          break;
+        }
+        delay = backoffSeconds(consecutiveErrors);
+        continue;
+      }
       consecutiveErrors = 0;
-      const call = (await response.json()) as Call;
       if (terminal(call.state)) {
         return call;
       }
@@ -269,8 +297,20 @@ async function pollCall(callId: string): Promise<Call | null> {
       delay = backoffSeconds(consecutiveErrors);
     }
   }
-  console.error(`gave up waiting for Call ${callId}; resume with GET /v1/calls/${callId}`);
   return null;
+}
+
+async function pollCall(callId: string): Promise<Call | null> {
+  try {
+    const call = await pollCallLoop(callId);
+    if (call === null) {
+      resumeHint(callId);
+    }
+    return call;
+  } catch (error) {
+    resumeHint(callId);
+    throw error;
+  }
 }
 
 async function createCall(): Promise<CreateOutcome> {
@@ -294,6 +334,7 @@ async function createCall(): Promise<CreateOutcome> {
             }
           ]
         }),
+        signal: timeoutSignal(createTimeoutMs),
       });
     } catch (error) {
       if (attempt === maxCreateAttempts) {
@@ -303,7 +344,15 @@ async function createCall(): Promise<CreateOutcome> {
       continue;
     }
     if (response.ok) {
-      return { call: (await response.json()) as Call };
+      try {
+        return { call: (await response.json()) as Call };
+      } catch (error) {
+        if (attempt === maxCreateAttempts) {
+          throw error;
+        }
+        await sleep(retryDelaySeconds(attempt, null));
+        continue;
+      }
     }
     const location = response.headers.get("Location");
     if (response.status === 503 && location !== null) {

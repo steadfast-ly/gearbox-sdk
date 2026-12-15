@@ -40,10 +40,7 @@ if caFile != "" {
     if err != nil {
         log.Fatal(err)
     }
-    roots, err := x509.SystemCertPool()
-    if err != nil {
-        log.Fatal(err)
-    }
+    roots := x509.NewCertPool()
     if !roots.AppendCertsFromPEM(pem) {
         log.Fatal("GBX_CA_FILE contains no certificate")
     }

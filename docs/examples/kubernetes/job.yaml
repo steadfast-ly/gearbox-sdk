@@ -1,21 +1,19 @@
-apiVersion: apps/v1
-kind: Deployment
+apiVersion: batch/v1
+kind: Job
 metadata:
-  name: app
+  name: gearbox-example
   namespace: <your-namespace>
 spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: app
+  backoffLimit: 0
   template:
     metadata:
       labels:
-        app: app
+        app: gearbox-example
     spec:
+      restartPolicy: Never
       serviceAccountName: <your-service-account>
       containers:
-        - name: app
+        - name: gearbox-example
           image: "<your-image>"
           env:
             - name: GBX_URL
