@@ -5,7 +5,10 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
+import gearbox
 from gearbox import (
+    Attempt,
+    AttemptCostFlag,
     CacheMarkerTtl,
     Call,
     CallRequest,
@@ -122,6 +125,28 @@ def test_open_enum_helpers() -> None:
 
 def test_the_content_read_server_gap_enum_is_open() -> None:
     assert ContentReadRole("future").is_known() is False
+
+
+def test_attempt_cost_flag_unpriced_helper() -> None:
+    assert gearbox.cost_unpriced(AttemptCostFlag("cost_unpriced")) == ""
+    for reason in ("no_usage", "no_tier", "unplaceable_usage", "new_reason"):
+        assert gearbox.cost_unpriced(f"cost_unpriced:{reason}") == reason
+    for flag in ("cost_divergence", "cost_over_reservation", "cost_unbilled"):
+        assert gearbox.cost_unpriced(AttemptCostFlag(flag)) is None
+    assert not gearbox.cost_unpriced("cost_unbilled")
+    attempt = Attempt.model_validate(
+        {
+            "number": 1,
+            "purpose": "initial",
+            "rung": 0,
+            "deployment": "d",
+            "state": "succeeded",
+            "charge": 0,
+            "cost_flags": ["cost_unpriced:new_reason"],
+        }
+    )
+    assert attempt.cost_flags is not None
+    assert gearbox.cost_unpriced(attempt.cost_flags[0]) == "new_reason"
 
 
 def test_response_models_keep_unknown_fields() -> None:

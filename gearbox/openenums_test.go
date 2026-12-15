@@ -122,6 +122,9 @@ func TestOpenEnumHelpers(t *testing.T) {
 	if gearbox.WebhookEventTypeCallSucceeded.String() != "call.succeeded" {
 		t.Fatal("WebhookEventType.String() changed the value")
 	}
+	if reason, ok := gearbox.AttemptCostFlag("cost_unpriced:no_usage").Unpriced(); !ok || reason != "no_usage" {
+		t.Fatalf("AttemptCostFlag.Unpriced() = (%q, %v)", reason, ok)
+	}
 }
 
 func mustDecode(t *testing.T, input string, dst any) {

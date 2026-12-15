@@ -12,7 +12,8 @@ closed switch.
 | Example | Values today |
 | --- | --- |
 | Call `state` | `accepted`, `running`, `waiting`, `succeeded`, `failed`, `cancelled` |
-| Call `flags[]` | `degraded_rung`, `cost_over_reservation`, `cost_divergence`, `context_promoted`, `identity_unverified` |
+| Call `flags[]` | `degraded_rung`, `cost_over_reservation`, `cost_unpriced`, `cost_divergence`, `context_promoted`, `identity_unverified` |
+| Attempt `cost_flags[]` | `cost_unpriced`, `cost_unpriced:no_usage`, `cost_unpriced:no_tier`, `cost_unpriced:unplaceable_usage`, `cost_over_reservation`, `cost_divergence`, `cost_unbilled` |
 | `validity.rungs[].mode` | `native`, `plain_tool`, `prompted`, `forced_tool` |
 | Problem `type` | The Caller API's values, on the [problem-types page](../reference/api/problems.md). |
 
