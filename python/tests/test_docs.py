@@ -294,6 +294,20 @@ class _InterceptHttpx:
         return httpx.AsyncClient(*args, **kwargs)
 
 
+@pytest.fixture(autouse=True)
+def _clean_gbx_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in list(os.environ):
+        if key.startswith("GBX_"):
+            monkeypatch.delenv(key)
+
+
+def _subprocess_env(overrides: dict[str, str] | None = None, **extra: str) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GBX_")}
+    env.update(overrides or {})
+    env.update(extra)
+    return env
+
+
 def run_guide(
     guide: Path,
     *,
@@ -617,13 +631,12 @@ def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
         token_file.write_text("token-3\n", encoding="utf-8")
         completed = subprocess.run(
             [sys.executable, str(ROOT / "docs" / "examples" / "kubernetes" / "client.py")],
-            env={
-                **os.environ,
-                "GBX_URL": server.url,
-                "GBX_ALIAS": "chat",
-                "GBX_TOKEN_FILE": str(token_file),
-                "GBX_CA_FILE": str(ca_file),
-            },
+            env=_subprocess_env(
+                GBX_URL=server.url,
+                GBX_ALIAS="chat",
+                GBX_TOKEN_FILE=str(token_file),
+                GBX_CA_FILE=str(ca_file),
+            ),
             capture_output=True,
             text=True,
             check=False,
@@ -637,13 +650,12 @@ def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
         token_file.write_text("token-4\n", encoding="utf-8")
         failed = subprocess.run(
             [sys.executable, str(ROOT / "docs" / "examples" / "kubernetes" / "client.py")],
-            env={
-                **os.environ,
-                "GBX_URL": server.url,
-                "GBX_ALIAS": "chat",
-                "GBX_TOKEN_FILE": str(token_file),
-                "GBX_CA_FILE": str(unrelated_ca),
-            },
+            env=_subprocess_env(
+                GBX_URL=server.url,
+                GBX_ALIAS="chat",
+                GBX_TOKEN_FILE=str(token_file),
+                GBX_CA_FILE=str(unrelated_ca),
+            ),
             capture_output=True,
             text=True,
             check=False,
@@ -1131,16 +1143,17 @@ def _run_ts_program(
     script.write_text(blocks[0], encoding="utf-8")
     server = _MockServer(respond)
     try:
-        run_env = {
-            **os.environ,
-            "GBX_URL": server.url,
-            "GBX_API_KEY": "test-key",
-            "GBX_ALIAS": "chat",
-            "GBX_WAIT_SECONDS": "30",
-            "GBX_DELIVERY": "sync",
-            "GBX_IDEMPOTENCY_KEY": "",
-            **(env or {}),
-        }
+        run_env = _subprocess_env(
+            {
+                "GBX_URL": server.url,
+                "GBX_API_KEY": "test-key",
+                "GBX_ALIAS": "chat",
+                "GBX_WAIT_SECONDS": "30",
+                "GBX_DELIVERY": "sync",
+                "GBX_IDEMPOTENCY_KEY": "",
+                **(env or {}),
+            }
+        )
         try:
             completed = subprocess.run(
                 [*runner, str(script)],

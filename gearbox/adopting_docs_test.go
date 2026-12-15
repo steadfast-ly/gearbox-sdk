@@ -108,8 +108,7 @@ func TestSkillGoSnippetReportsFailedCall(t *testing.T) {
 	defer server.Close()
 
 	cmd := exec.Command(binary)
-	cmd.Env = append(
-		os.Environ(),
+	cmd.Env = cleanGoEnv(
 		"GBX_URL="+server.URL,
 		"GBX_API_KEY=api-key",
 		"GBX_ALIAS=chat",

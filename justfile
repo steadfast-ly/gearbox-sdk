@@ -42,6 +42,8 @@ build:
     {{ GO }} build ./...
 
 test:
+    # Download the whole module graph: the docs harness builds snippets with GOPROXY=off.
+    {{ GO }} mod download
     {{ GO }} test -race -count=1 ./...
 
 vet:

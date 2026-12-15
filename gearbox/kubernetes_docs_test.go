@@ -50,10 +50,11 @@ func runGoProgram(t *testing.T, source string, env map[string]string) string {
 		t.Fatalf("build documented program: %v\n%s\n%s", err, out, source)
 	}
 	run := exec.Command(filepath.Join(dir, "program"))
-	run.Env = os.Environ()
+	overrides := make([]string, 0, len(env))
 	for key, value := range env {
-		run.Env = append(run.Env, key+"="+value)
+		overrides = append(overrides, key+"="+value)
 	}
+	run.Env = cleanGoEnv(overrides...)
 	out, err := run.CombinedOutput()
 	if err != nil {
 		t.Fatalf("run documented program: %v\n%s", err, out)
