@@ -49,6 +49,10 @@ validation:
 
 nav:
   - Home: index.md
+  - Getting started:
+      - Quickstart: guides/quickstart.md
+      - Installing: guides/installing.md
+      - Environments: guides/environments.md
   - Concepts:
       - The API contract: concepts/contract.md
       - Callers and authentication: concepts/callers.md
@@ -67,10 +71,12 @@ nav:
       - Retention: concepts/retention.md
       - Versioning: concepts/versioning.md
   - Guides:
-      - Installing: guides/installing.md
       - Adopting Gearbox: guides/adopting.md
+      - Static keys: guides/static-keys.md
+      - Other languages (HTTP): guides/http.md
       - Go client: guides/go.md
       - Python client: guides/python.md
+      - Troubleshooting: guides/troubleshooting.md
   - Reference:
       - The OpenAPI document: reference/spec.md
       - Problem types: problems/index.md

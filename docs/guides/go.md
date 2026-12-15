@@ -11,9 +11,8 @@ The compiled examples this guide refers to live in
 
 ## Install
 
-```sh
-go get github.com/steadfast-ly/gearbox-sdk@vX.Y.Z
-```
+See [Installing](installing.md) for the pinned-commit command and the release
+command that applies from the first release.
 
 ```go
 import "github.com/steadfast-ly/gearbox-sdk/gearbox"

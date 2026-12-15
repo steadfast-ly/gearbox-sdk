@@ -1,0 +1,155 @@
+# Quickstart
+
+Make a first Call in about ten minutes. The same flow works in Go and Python;
+pick the section for your language.
+
+!!! note "Before you start"
+
+    Ask your platform team for two things:
+
+    - the **base URL** of your environment's Instance — `https://gearbox.example.com`
+      on the ingress listener, or `<gearbox-service>:<port>` in-cluster;
+    - a **credential** — a static API key on the ingress listener, or a
+      projected ServiceAccount token in-cluster.
+
+    [Static keys](static-keys.md) covers the ingress path and
+    [Callers and authentication](../concepts/callers.md) covers both listeners.
+    The alias used below, `chat`, must be one your platform team configured for
+    your Caller; see [Environments](environments.md).
+
+## 1. Install the client
+
+Follow [Installing](installing.md).
+
+## 2. Set the connection settings
+
+The examples read `GBX_URL` and `GBX_API_KEY` from the environment:
+
+```sh
+export GBX_URL="https://gearbox.example.com"
+export GBX_API_KEY="<your-api-key>"
+```
+
+For the in-cluster listener, use the host and port your platform team gives
+you and point the client at the projected token file instead of a static key.
+
+## 3. Go
+
+Create a synchronous Call with `Run`, print the answer text and the Call's
+charge, and handle a problem error.
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+
+	"github.com/steadfast-ly/gearbox-sdk/gearbox"
+)
+
+func main() {
+	client, err := gearbox.New(
+		os.Getenv("GBX_URL"),
+		gearbox.StaticToken(os.Getenv("GBX_API_KEY")),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	text := "Reply with one short sentence."
+	request := &gearbox.CallRequest{
+		Model: gearbox.Alias("chat"),
+		Messages: []gearbox.Message{{
+			Role:    gearbox.MessageRoleUser,
+			Content: []gearbox.ContentBlock{{Type: gearbox.ContentBlockTypeText, Text: &text}},
+		}},
+	}
+
+	result, err := client.Run(context.Background(), request)
+	if err != nil {
+		var problem *gearbox.Error
+		if errors.As(err, &problem) {
+			fmt.Fprintf(os.Stderr, "%s (%d): %s\n", problem.ProblemType(), problem.Status, problem.Detail)
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(1)
+	}
+
+	if result.Call.State != gearbox.CallStateSucceeded {
+		if result.Call.Error != nil {
+			fmt.Fprintf(os.Stderr, "%s: %s\n", result.Call.Error.Type, result.Call.Error.Title)
+		} else {
+			fmt.Fprintf(os.Stderr, "call ended %s\n", result.Call.State)
+		}
+		os.Exit(1)
+	}
+	if result.Call.Content != nil {
+		for _, block := range *result.Call.Content {
+			if block.Type == gearbox.ResponseBlockTypeText && block.Text != nil {
+				fmt.Println(*block.Text)
+			}
+		}
+	}
+	fmt.Printf("charge: %d micro-USD\n", result.Call.Charge)
+}
+```
+
+## 4. Python
+
+The Python client has the same flow. `run` accepts the Call and waits for a
+terminal state.
+
+```python
+import os
+
+import gearbox
+from gearbox import CallRequest, ContentBlock, Message
+
+with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as client:
+    request = CallRequest(
+        model={"alias": "chat"},
+        messages=[
+            Message(
+                role="user",
+                content=[ContentBlock(type="text", text="Reply with one short sentence.")],
+            )
+        ],
+    )
+    try:
+        result = client.run(request)
+    except gearbox.GearboxError as error:
+        print(f"{error.problem_type} ({error.status}): {error.detail}")
+        raise SystemExit(1) from error
+
+    if result.call.state != "succeeded":
+        print(f"call ended {result.call.state}: {result.call.error}")
+        raise SystemExit(1)
+    for block in result.call.content or []:
+        if block.type == "text" and block.text is not None:
+            print(block.text)
+    print(f"charge: {result.call.charge} micro-USD")
+```
+
+A `failed` Call is returned, not raised: check `result.call.state` and
+`result.call.error`. An HTTP problem such as `401 unauthenticated` or
+`429 budget_exceeded` is raised as an error carrying `problem_type` (Python)
+or matched with `errors.Is` (Go).
+
+## Next steps
+
+- [Environments](environments.md) — one Instance per environment and how
+  previews are admitted.
+- [Static keys](static-keys.md) — authenticate from outside the cluster.
+- [Go client](go.md) and [Python client](python.md) — the full client surface.
+- [Other languages (HTTP)](http.md) — the raw flow in curl and TypeScript.
+- [Troubleshooting](troubleshooting.md) — diagnose connection, auth and Call
+  failures.
+- [Sync and async](../concepts/delivery.md) and
+  [idempotency](../concepts/idempotency.md) — choose how you wait and retry.
+- [Costs, usage and caps](../concepts/costs.md) — read charges and usage.
+- [Errors and problem types](../concepts/errors.md) — branch on problem types.
