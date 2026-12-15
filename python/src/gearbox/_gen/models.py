@@ -118,6 +118,7 @@ class CallFlag(OpenEnum):
         {
             "degraded_rung",
             "cost_over_reservation",
+            "cost_unpriced",
             "cost_divergence",
             "context_promoted",
             "identity_unverified",
@@ -125,6 +126,7 @@ class CallFlag(OpenEnum):
     )
     DEGRADED_RUNG: ClassVar[CallFlag]
     COST_OVER_RESERVATION: ClassVar[CallFlag]
+    COST_UNPRICED: ClassVar[CallFlag]
     COST_DIVERGENCE: ClassVar[CallFlag]
     CONTEXT_PROMOTED: ClassVar[CallFlag]
     IDENTITY_UNVERIFIED: ClassVar[CallFlag]
@@ -184,6 +186,27 @@ class AttemptOutcome(OpenEnum):
     CANCELLED: ClassVar[AttemptOutcome]
     QUOTA_EXHAUSTED: ClassVar[AttemptOutcome]
     REQUEST_ERROR: ClassVar[AttemptOutcome]
+
+
+class AttemptCostFlag(OpenEnum):
+    _KNOWN_VALUES = frozenset(
+        {
+            "cost_unpriced",
+            "cost_unpriced:no_usage",
+            "cost_unpriced:no_tier",
+            "cost_unpriced:unplaceable_usage",
+            "cost_over_reservation",
+            "cost_divergence",
+            "cost_unbilled",
+        }
+    )
+    COST_UNPRICED: ClassVar[AttemptCostFlag]
+    COST_UNPRICED_NO_USAGE: ClassVar[AttemptCostFlag]
+    COST_UNPRICED_NO_TIER: ClassVar[AttemptCostFlag]
+    COST_UNPRICED_UNPLACEABLE_USAGE: ClassVar[AttemptCostFlag]
+    COST_OVER_RESERVATION: ClassVar[AttemptCostFlag]
+    COST_DIVERGENCE: ClassVar[AttemptCostFlag]
+    COST_UNBILLED: ClassVar[AttemptCostFlag]
 
 
 class AttemptCredentialSource(OpenEnum):
@@ -455,6 +478,7 @@ class Attempt(BaseModel):
     service_tier: str | None = Field(default=None)
     usage: Usage | None = Field(default=None)
     charge: int = Field(ge=0)
+    cost_flags: list[AttemptCostFlag] | None = Field(default=None)
     latency_ms: int | None = Field(default=None, ge=0)
     error_class: str | None = Field(default=None)
     stop_reason: str | None = Field(default=None)
@@ -1001,6 +1025,7 @@ __all__ = (
     "AliasRef",
     "AliasesView",
     "Attempt",
+    "AttemptCostFlag",
     "AttemptCredentialSource",
     "AttemptOutcome",
     "AttemptPurpose",

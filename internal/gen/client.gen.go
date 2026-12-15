@@ -12,6 +12,39 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AttemptCostFlag.
+const (
+	AttemptCostFlagCostDivergence               AttemptCostFlag = "cost_divergence"
+	AttemptCostFlagCostOverReservation          AttemptCostFlag = "cost_over_reservation"
+	AttemptCostFlagCostUnbilled                 AttemptCostFlag = "cost_unbilled"
+	AttemptCostFlagCostUnpriced                 AttemptCostFlag = "cost_unpriced"
+	AttemptCostFlagCostUnpricedNoTier           AttemptCostFlag = "cost_unpriced:no_tier"
+	AttemptCostFlagCostUnpricedNoUsage          AttemptCostFlag = "cost_unpriced:no_usage"
+	AttemptCostFlagCostUnpricedUnplaceableUsage AttemptCostFlag = "cost_unpriced:unplaceable_usage"
+)
+
+// Valid indicates whether the value is a known member of the AttemptCostFlag enum.
+func (e AttemptCostFlag) Valid() bool {
+	switch e {
+	case AttemptCostFlagCostDivergence:
+		return true
+	case AttemptCostFlagCostOverReservation:
+		return true
+	case AttemptCostFlagCostUnbilled:
+		return true
+	case AttemptCostFlagCostUnpriced:
+		return true
+	case AttemptCostFlagCostUnpricedNoTier:
+		return true
+	case AttemptCostFlagCostUnpricedNoUsage:
+		return true
+	case AttemptCostFlagCostUnpricedUnplaceableUsage:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AttemptCredentialSource.
 const (
 	AttemptCredentialSourceInstance       AttemptCredentialSource = "instance"
@@ -137,6 +170,7 @@ const (
 	CallFlagContextPromoted     CallFlag = "context_promoted"
 	CallFlagCostDivergence      CallFlag = "cost_divergence"
 	CallFlagCostOverReservation CallFlag = "cost_over_reservation"
+	CallFlagCostUnpriced        CallFlag = "cost_unpriced"
 	CallFlagDegradedRung        CallFlag = "degraded_rung"
 	CallFlagIdentityUnverified  CallFlag = "identity_unverified"
 )
@@ -149,6 +183,8 @@ func (e CallFlag) Valid() bool {
 	case CallFlagCostDivergence:
 		return true
 	case CallFlagCostOverReservation:
+		return true
+	case CallFlagCostUnpriced:
 		return true
 	case CallFlagDegradedRung:
 		return true
@@ -667,6 +703,20 @@ type Attempt struct {
 	// Charge Micro-USD this Attempt was charged.
 	Charge int `json:"charge"`
 
+	// CostFlags Why this Attempt's charge is what it is. `cost_unpriced` carries the
+	// closed reason after a colon: `no_usage` (nothing was reported, or the
+	// report named a negative count, so the reservation stands), `no_tier`
+	// (the reported service tier has no price row, so the charge is the
+	// ceiling over the Deployment's dearest row) and `unplaceable_usage`
+	// (the usage was priced at the row's ceiling). A bare `cost_unpriced`
+	// is the value a release before the reasons wrote: read it as the
+	// reason not recorded, which is also why it stays in the set.
+	// `cost_over_reservation` marks a charge above the worst case reserved
+	// for the Attempt and `cost_divergence` a gap against the provider's
+	// reported cost. `cost_unbilled` marks an Attempt that cost nothing by
+	// rule. OPEN: values are added, never removed.
+	CostFlags *[]AttemptCostFlag `json:"cost_flags,omitempty"`
+
 	// CredentialSource Where the dispatched credential came from: a supplied Call
 	// credential, the Caller-scoped refreshed one, or an instance
 	// credential. OPEN.
@@ -699,9 +749,17 @@ type Attempt struct {
 	StopReason *string `json:"stop_reason,omitempty"`
 
 	// Usage One Attempt's token accounting. The four input buckets are disjoint and
-	// sum to `input`.
+	// sum to `input`, except on a report whose breakdown contradicted its own
+	// aggregate: `input` is then the larger figure the provider named, the
+	// buckets keep the parts it named, and the Attempt's `cost_flags` carries
+	// `cost_unpriced:unplaceable_usage`. A count the provider sent negative is
+	// published as zero, and the Attempt's `cost_flags` carries
+	// `cost_unpriced:no_usage`.
 	Usage *Usage `json:"usage,omitempty"`
 }
+
+// AttemptCostFlag defines model for AttemptCostFlag.
+type AttemptCostFlag string
 
 // AttemptCredentialSource Where the dispatched credential came from: a supplied Call
 // credential, the Caller-scoped refreshed one, or an instance
@@ -762,11 +820,13 @@ type Call struct {
 	// the Rung that would have been dispatched first, or a supplied
 	// credential's rejection that fell the Call over;
 	// `cost_over_reservation` marks an Attempt that charged more than its
-	// reservation; `cost_divergence` marks a charge Gearbox computed that
-	// differs from the provider's reported cost beyond tolerance;
-	// `context_promoted` marks a prompt the Caller's opt-in moved to a
-	// larger-context Rung; `identity_unverified` marks a Call dispatched on
-	// a supplied credential whose identity no source could establish.
+	// reservation; `cost_unpriced` marks an Attempt whose charge is an
+	// estimate (the Attempt's `cost_flags` name the reason);
+	// `cost_divergence` marks a charge Gearbox computed that differs from
+	// the provider's reported cost beyond tolerance; `context_promoted`
+	// marks a prompt the Caller's opt-in moved to a larger-context Rung;
+	// `identity_unverified` marks a Call dispatched on a supplied
+	// credential whose identity no source could establish.
 	// OPEN: values are added, never removed.
 	Flags []CallFlag `json:"flags"`
 
@@ -819,7 +879,12 @@ type Call struct {
 	Tags *map[string]string `json:"tags,omitempty"`
 
 	// Usage One Attempt's token accounting. The four input buckets are disjoint and
-	// sum to `input`.
+	// sum to `input`, except on a report whose breakdown contradicted its own
+	// aggregate: `input` is then the larger figure the provider named, the
+	// buckets keep the parts it named, and the Attempt's `cost_flags` carries
+	// `cost_unpriced:unplaceable_usage`. A count the provider sent negative is
+	// published as zero, and the Attempt's `cost_flags` carries
+	// `cost_unpriced:no_usage`.
 	Usage *Usage `json:"usage,omitempty"`
 
 	// Validity What the structured-output guarantee decided for a Call. Present only
@@ -1562,7 +1627,12 @@ type Tool struct {
 }
 
 // Usage One Attempt's token accounting. The four input buckets are disjoint and
-// sum to `input`.
+// sum to `input`, except on a report whose breakdown contradicted its own
+// aggregate: `input` is then the larger figure the provider named, the
+// buckets keep the parts it named, and the Attempt's `cost_flags` carries
+// `cost_unpriced:unplaceable_usage`. A count the provider sent negative is
+// published as zero, and the Attempt's `cost_flags` carries
+// `cost_unpriced:no_usage`.
 type Usage struct {
 	CacheRead    int `json:"cache_read"`
 	CacheWrite1h int `json:"cache_write_1h"`

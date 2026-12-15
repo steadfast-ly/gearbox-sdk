@@ -2,8 +2,32 @@ package gen
 
 import "testing"
 
+func TestAttemptCostFlagUnpriced(t *testing.T) {
+	tests := []struct {
+		flag   AttemptCostFlag
+		reason string
+		ok     bool
+	}{
+		{AttemptCostFlagCostUnpriced, "", true},
+		{AttemptCostFlagCostUnpricedNoUsage, "no_usage", true},
+		{AttemptCostFlagCostUnpricedNoTier, "no_tier", true},
+		{AttemptCostFlagCostUnpricedUnplaceableUsage, "unplaceable_usage", true},
+		{AttemptCostFlag("cost_unpriced:new_reason"), "new_reason", true},
+		{AttemptCostFlagCostDivergence, "", false},
+		{AttemptCostFlagCostOverReservation, "", false},
+		{AttemptCostFlagCostUnbilled, "", false},
+	}
+	for _, tt := range tests {
+		reason, ok := tt.flag.Unpriced()
+		if reason != tt.reason || ok != tt.ok {
+			t.Errorf("%q.Unpriced() = (%q, %v), want (%q, %v)", tt.flag, reason, ok, tt.reason, tt.ok)
+		}
+	}
+}
+
 func TestOpenEnumsHaveHelpers(t *testing.T) {
 	enums := map[string]any{
+		"AttemptCostFlag":         AttemptCostFlag(""),
 		"AttemptCredentialSource": AttemptCredentialSource(""),
 		"AttemptOutcome":          AttemptOutcome(""),
 		"AttemptPurpose":          AttemptPurpose(""),

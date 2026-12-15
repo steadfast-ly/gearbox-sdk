@@ -8,6 +8,7 @@ from gearbox._gen.models import (
     AliasesView,
     AliasRef,
     Attempt,
+    AttemptCostFlag,
     AttemptCredentialSource,
     AttemptOutcome,
     AttemptPurpose,
@@ -124,6 +125,7 @@ from gearbox.errors import (
     decode_problem_payload,
     parse_retry_after,
 )
+from gearbox.openenums import cost_unpriced
 
 __version__ = version("steadfast-gearbox")
 
@@ -135,6 +137,7 @@ __all__ = [
     "AsyncClient",
     "AsyncTokenSource",
     "Attempt",
+    "AttemptCostFlag",
     "AttemptCredentialSource",
     "AttemptOutcome",
     "AttemptPurpose",
@@ -234,6 +237,7 @@ __all__ = [
     "WebhookEventType",
     "api_key",
     "bedrock_short_term_key",
+    "cost_unpriced",
     "decode_problem_payload",
     "federated_token",
     "new_credential",

@@ -7,7 +7,12 @@ its last Attempt.
 ## Usage
 
 `GET /v1/usage` answers per UTC day: the number of Calls, the settled cost, and
-token buckets. The input buckets are disjoint and sum to `input`:
+token buckets. The input buckets are disjoint and sum to `input`, except that a
+day's `input` may exceed the sum of its input buckets when a provider's report
+contradicted itself: `input` is then the larger figure the provider named and
+the buckets keep the parts it named. A count the provider sent negative is
+published as zero. The Attempt's `cost_flags` records both cases; see
+[Attempt cost flags](#attempt-cost-flags).
 
 | Bucket | Tokens |
 | --- | --- |
@@ -18,7 +23,8 @@ token buckets. The input buckets are disjoint and sum to `input`:
 | `reasoning` | The part of `output` spent on internal reasoning. |
 
 A provider that reports a different shape is mapped into these buckets, so the
-invariant holds across providers. `GET /v1/usage` is not paginated.
+invariant holds across providers apart from those two recorded cases.
+`GET /v1/usage` is not paginated.
 
 ## Day caps
 
@@ -59,6 +65,24 @@ included. An Attempt that never wrote is not billed, whatever its class. An
 ambiguous outcome settles at its reservation, because the provider may have
 served and charged the call. A reported cost above the reservation is charged
 in full; a usage report the snapshot cannot price settles at the reservation.
+
+## Attempt cost flags
+
+Each Attempt's `cost_flags` says why its charge is what it is. `cost_unpriced`
+marks a charge that is an estimate, usually followed by a reason after the
+colon (`no_usage`, `no_tier`, `unplaceable_usage`; more may be added). A bare
+`cost_unpriced` comes from an older release and means no reason was recorded.
+Match the bare `cost_unpriced` or the `cost_unpriced:` prefix, or use the
+helpers: in Go `reason, ok := flag.Unpriced()`, in Python
+`reason = gearbox.cost_unpriced(flag)`, which is `None` when the charge is not
+an estimate (test `is not None`: a bare flag's reason is `""`).
+`cost_over_reservation` marks a charge above the worst case reserved for the
+Attempt, `cost_divergence` a gap against the provider's reported cost, and
+`cost_unbilled` an Attempt that cost nothing by rule.
+
+A report whose breakdown contradicted its aggregate marks the Attempt
+`cost_unpriced:unplaceable_usage`; a negative count published as zero marks it
+`cost_unpriced:no_usage`.
 
 ## Where to go next
 

@@ -1695,15 +1695,17 @@ components:
             the Rung that would have been dispatched first, or a supplied
             credential's rejection that fell the Call over;
             `cost_over_reservation` marks an Attempt that charged more than its
-            reservation; `cost_divergence` marks a charge Gearbox computed that
-            differs from the provider's reported cost beyond tolerance;
-            `context_promoted` marks a prompt the Caller's opt-in moved to a
-            larger-context Rung; `identity_unverified` marks a Call dispatched on
-            a supplied credential whose identity no source could establish.
+            reservation; `cost_unpriced` marks an Attempt whose charge is an
+            estimate (the Attempt's `cost_flags` name the reason);
+            `cost_divergence` marks a charge Gearbox computed that differs from
+            the provider's reported cost beyond tolerance; `context_promoted`
+            marks a prompt the Caller's opt-in moved to a larger-context Rung;
+            `identity_unverified` marks a Call dispatched on a supplied
+            credential whose identity no source could establish.
             OPEN: values are added, never removed.
           items:
             type: string
-            x-open-enum: [degraded_rung, cost_over_reservation, cost_divergence, context_promoted, identity_unverified]
+            x-open-enum: [degraded_rung, cost_over_reservation, cost_unpriced, cost_divergence, context_promoted, identity_unverified]
         resolved:
           $ref: '#/components/schemas/Resolved'
         attempts:
@@ -1895,6 +1897,31 @@ components:
           type: integer
           minimum: 0
           description: Micro-USD this Attempt was charged.
+        cost_flags:
+          type: array
+          description: |
+            Why this Attempt's charge is what it is. `cost_unpriced` carries the
+            closed reason after a colon: `no_usage` (nothing was reported, or the
+            report named a negative count, so the reservation stands), `no_tier`
+            (the reported service tier has no price row, so the charge is the
+            ceiling over the Deployment's dearest row) and `unplaceable_usage`
+            (the usage was priced at the row's ceiling). A bare `cost_unpriced`
+            is the value a release before the reasons wrote: read it as the
+            reason not recorded, which is also why it stays in the set.
+            `cost_over_reservation` marks a charge above the worst case reserved
+            for the Attempt and `cost_divergence` a gap against the provider's
+            reported cost. `cost_unbilled` marks an Attempt that cost nothing by
+            rule. OPEN: values are added, never removed.
+          items:
+            type: string
+            x-open-enum:
+              - cost_unpriced
+              - cost_unpriced:no_usage
+              - cost_unpriced:no_tier
+              - cost_unpriced:unplaceable_usage
+              - cost_over_reservation
+              - cost_divergence
+              - cost_unbilled
         latency_ms:
           type: integer
           minimum: 0
@@ -1915,7 +1942,12 @@ components:
       type: object
       description: |
         One Attempt's token accounting. The four input buckets are disjoint and
-        sum to `input`.
+        sum to `input`, except on a report whose breakdown contradicted its own
+        aggregate: `input` is then the larger figure the provider named, the
+        buckets keep the parts it named, and the Attempt's `cost_flags` carries
+        `cost_unpriced:unplaceable_usage`. A count the provider sent negative is
+        published as zero, and the Attempt's `cost_flags` carries
+        `cost_unpriced:no_usage`.
       required: [input, uncached, cache_read, cache_write_5m, cache_write_1h, output, reasoning]
       properties:
         input:

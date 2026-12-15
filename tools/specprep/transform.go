@@ -23,6 +23,7 @@ import (
 // arrayEnumNames names an open enum that sits on an array's items. A direct
 // property derives its name from the property; an item needs one decided.
 var arrayEnumNames = map[string]string{
+	"Attempt.cost_flags.items":  "AttemptCostFlag",
 	"Call.flags.items":          "CallFlag",
 	"ContentRead.parts.items":   "ContentReadPart",
 	"ContentRead.sources.items": "ContentReadSource",

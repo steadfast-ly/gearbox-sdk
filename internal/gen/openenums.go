@@ -1,9 +1,12 @@
 package gen
 
+import "strings"
+
 // OpenEnums names the open enum types this file gives Known and String. The
 // specprep test asserts the contract's named set equals this list, so a new
 // enum fails CI until its helpers are added.
 var OpenEnums = []string{
+	"AttemptCostFlag",
 	"AttemptCredentialSource",
 	"AttemptOutcome",
 	"AttemptPurpose",
@@ -25,6 +28,25 @@ var OpenEnums = []string{
 // client does not know must decode and be passed through. These helpers make
 // the generated type usable without closing it. `Known` is `Valid` under the
 // name the contract uses; `String` makes the value printable.
+
+// Known reports whether the value is one the contract defines.
+func (e AttemptCostFlag) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e AttemptCostFlag) String() string { return string(e) }
+
+// Unpriced reports whether the flag marks an estimated charge and returns the
+// reason after `cost_unpriced:`, or "" for a bare `cost_unpriced`.
+func (e AttemptCostFlag) Unpriced() (reason string, ok bool) {
+	value := string(e)
+	if value == "cost_unpriced" {
+		return "", true
+	}
+	if reason, found := strings.CutPrefix(value, "cost_unpriced:"); found {
+		return reason, true
+	}
+	return "", false
+}
 
 // Known reports whether the value is one the contract defines.
 func (e AttemptCredentialSource) Known() bool { return e.Valid() }
