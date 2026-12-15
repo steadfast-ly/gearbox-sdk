@@ -1,0 +1,318 @@
+# Every problem `type` suffix Gearbox emits, with its public description.
+# Generated pages live at docs/problems/<code>.md and are served at
+# https://steadfast-ly.github.io/gearbox-sdk/problems/<code>.
+ambiguous:
+  title: "Ambiguous attempt"
+  cases:
+    - context: failed_call
+      meaning: "An Attempt may have executed and its outcome is unknown, so it may have been charged."
+      action: "Read the Call's charge and attempts before submitting another Call. A new Call starts fresh only with a new idempotency key."
+attempt_ceiling_exhausted:
+  title: "Attempt ceiling exhausted"
+  cases:
+    - context: failed_call
+      meaning: "The Call reached the maximum number of dispatched Attempts."
+      action: "Read the Call's `charge` and its Attempts' failure codes; fix the cause they show, then submit a new Call with a new idempotency key. A new Call has a fresh Attempt ceiling."
+bad_gateway:
+  title: "Bad Gateway"
+  cases:
+    - context: request
+      status: 502
+      meaning: "A service behind Gearbox returned a failure that Gearbox could not treat as an answer for the caller."
+      action: "If this answered a request that creates a Call (`POST /v1/calls`) or a network error interrupted one, resend it unchanged with the SAME `Idempotency-Key`, with backoff — a new key risks a duplicate Call. Retry any other request as it was. If it persists, contact your platform team and quote the request ID."
+body_too_large:
+  title: "Body Too Large"
+  cases:
+    - context: request
+      status: 413
+      meaning: "The request body exceeded the caller's size limit while it streamed."
+      action: "Reduce the request body and send it again."
+budget_exceeded:
+  title: "Budget Exceeded"
+  cases:
+    - context: request
+      status: 429
+      meaning: "A day cap would be exceeded by the first Attempt's worst-case reservation."
+      action: "Wait for the day cap to reset (`Retry-After` names the next UTC midnight) or ask your platform team to raise the cap, then send a new request."
+    - context: failed_call
+      meaning: "The Call ended because a day cap or its `max_cost` could not accommodate the next Attempt, or an Attempt overran its reservation."
+      action: "Read the Call's `charge` and its Attempts' `cost_flags`. An Attempt flagged `cost_over_reservation` overran its reservation: raise `max_cost`, or reduce the output (`max_tokens`, a shorter prompt), before submitting a new Call. Otherwise a day cap or `max_cost` stopped the next Attempt: wait for the day cap to reset or raise `max_cost`, then submit a new Call with a new idempotency key."
+capability_rejected:
+  title: "Capability rejected"
+  cases:
+    - context: failed_call
+      meaning: "The provider refused a capability that the Deployment declared for this request."
+      action: "Change the requested capability or use a different model reference. Contact the platform team if the Deployment should support it."
+capability_unavailable:
+  title: "Capability Unavailable"
+  cases:
+    - context: request
+      status: 422
+      meaning: "No Deployment in the resolved chain can serve the request as asked: no Deployment supports a required capability or the caller-set `max_tokens`, or the only Deployment that could serve it would degrade the request and the caller set `on_degraded: fail`."
+      action: "Remove or change the unsupported requirement, allow degradation (`on_degraded: allow`) where acceptable, or choose a different model reference."
+    - context: failed_call
+      meaning: "The Call ended because no remaining Deployment can serve a required capability, or the only Deployment that could serve it would degrade the request and the caller set `on_degraded: fail`."
+      action: "Remove or change the requirement, allow degradation (`on_degraded: allow`) where acceptable, or submit a new Call with a model reference that supports it."
+context_exceeded:
+  title: "Context Exceeded"
+  cases:
+    - context: request
+      status: 422
+      meaning: "The prompt is larger than the context window of every Deployment that serves the model reference."
+      action: "Shorten the prompt or choose a model reference with a larger context window."
+credential_expired:
+  title: "Credential Expired"
+  cases:
+    - context: request
+      status: 422
+      meaning: "A supplied credential's known expiry falls before the Call could use it."
+      action: "Supply a fresh credential and send the request again."
+    - context: failed_call
+      meaning: "No valid credential was left at dispatch, for example because the supplied credential expired."
+      action: "Supply a fresh credential and submit a new Call with a new idempotency key."
+credential_header_too_large:
+  title: "Credential Header Too Large"
+  cases:
+    - context: request
+      status: 413
+      meaning: "The supplied credential header exceeded the allowed size."
+      action: "Use shorter credentials or supply credentials another way the API supports."
+credential_missing:
+  title: "Credential Missing"
+  cases:
+    - context: request
+      status: 422
+      meaning: "The request needs a supplied credential for a Deployment that could be dispatched, and none was provided."
+      action: "Supply a credential for every provider the request may use."
+deadline_exceeded:
+  title: "Deadline exceeded"
+  cases:
+    - context: failed_call
+      meaning: "The Call's execution deadline passed before the Call could finish."
+      action: "Read the Call's `charge` and its Attempts' failure codes; fix the cause they show, then submit a new Call with a new idempotency key. If the cause is slowness, raise `deadline_seconds`."
+empty_output:
+  title: "Empty output"
+  cases:
+    - context: failed_call
+      meaning: "The model returned no answer."
+      action: "Submit a new Call with a clearer instruction or a different model reference."
+forbidden:
+  title: "Forbidden"
+  cases:
+    - context: request
+      status: 403
+      meaning: "The authenticated caller lacks a scope this route needs, or holds a role below the route's rung."
+      action: "Use a credential with the required scope or role."
+idempotency_conflict:
+  title: "Idempotency Conflict"
+  cases:
+    - context: request
+      status: 409
+      meaning: "The idempotency key was already used with a different request body."
+      action: "Use a new idempotency key for a different request, or resend the original body unchanged."
+idempotency_key_missing:
+  title: "Idempotency Key Missing"
+  cases:
+    - context: request
+      status: 400
+      meaning: "The request did not include the required `Idempotency-Key` header."
+      action: "Send the request again with an `Idempotency-Key`: a fresh unique key for each new Call, kept unchanged if you have to resend that same request after a transient error."
+identity_mismatch:
+  title: "Credential identity mismatch"
+  cases:
+    - context: failed_call
+      meaning: "The supplied credential's verified identity is outside the identities the caller declared."
+      action: "Supply a credential whose identity matches the caller's declared identities, or update the declared identities."
+internal:
+  title: "Internal Server Error"
+  cases:
+    - context: request
+      status: 500
+      meaning: "An unexpected failure occurred while handling the request."
+      action: "If this answered a request that creates a Call (`POST /v1/calls`) or a network error interrupted one, resend it unchanged with the SAME `Idempotency-Key`, with backoff — a new key risks a duplicate Call. Retry any other request as it was. If it persists, contact your platform team and quote the request ID."
+max_cost_too_low:
+  title: "Max Cost Too Low"
+  cases:
+    - context: request
+      status: 422
+      meaning: "`max_cost` is below the worst-case reservation the first Attempt needs."
+      action: "Raise `max_cost` to at least the reservation reported in the problem, or omit it."
+method_not_allowed:
+  title: "Method Not Allowed"
+  cases:
+    - context: request
+      status: 405
+      meaning: "The path exists but does not support the HTTP method used."
+      action: "Use a supported HTTP method for this path."
+no_final_call:
+  title: "No final call"
+  cases:
+    - context: failed_call
+      meaning: "The model did not produce the final answer the schema or tool request required."
+      action: "Submit a new Call with a clearer instruction or a different model reference."
+not_executed:
+  title: "Attempt not executed"
+  cases:
+    - context: failed_call
+      meaning: "This Attempt did not execute; earlier Attempts may have been charged — read `charge`."
+      action: "Read `charge` first, then submit a new Call with a new idempotency key; this Attempt did not run the work."
+not_found:
+  title: "Not Found"
+  cases:
+    - context: request
+      status: 404
+      meaning: "The path, or the Call it names, does not exist (or belongs to another caller)."
+      action: "Check the URL, the Call id and the caller's credentials."
+operator_header_invalid:
+  title: "Operator Attribution Invalid"
+  cases:
+    - context: request
+      status: 400
+      meaning: "The operator attribution headers were present but malformed."
+      action: "Send a valid operator subject and role, or remove the attribution headers."
+operator_not_console:
+  title: "Operator Attribution Not Accepted"
+  cases:
+    - context: request
+      status: 403
+      meaning: "An operator attribution was sent by a caller that may not name an operator."
+      action: "Remove the operator attribution headers; only the console may send them."
+operator_required:
+  title: "Operator Attribution Required"
+  cases:
+    - context: request
+      status: 401
+      meaning: "An operator endpoint request authenticated but named no operator."
+      action: "Send the operator attribution headers on operator requests."
+parse:
+  title: "Answer could not be parsed"
+  cases:
+    - context: failed_call
+      meaning: "The model's answer could not be parsed as JSON."
+      action: "Submit a new Call with a clearer instruction or a different model reference."
+policy_denied:
+  title: "Policy Denied"
+  cases:
+    - context: request
+      status: 422
+      meaning: "The caller's policy does not grant the requested model reference or credential provider."
+      action: "Choose a model reference or credential provider the policy permits, or ask your platform team to grant it."
+    - context: failed_call
+      meaning: "A routing rule denied the Deployment the Call tried to use."
+      action: "Change the model reference or routing, or contact the platform team to update the policy."
+provider_error:
+  title: "Provider error"
+  cases:
+    - context: failed_call
+      meaning: "The provider returned an error while executing the Attempt."
+      action: "Read the Call's `charge` first; earlier Attempts may have run. Submit a new Call with a new idempotency key; check the provider's status before retrying."
+queue_full:
+  title: "Queue Full"
+  cases:
+    - context: request
+      status: 429
+      meaning: "The caller's bulk queue is at its depth limit."
+      action: "Wait for the `Retry-After` interval and send the request again."
+quota_exhausted:
+  title: "Provider quota exhausted"
+  cases:
+    - context: failed_call
+      meaning: "The provider account's quota or credit is exhausted."
+      action: "Read the Call's `charge` first; earlier Attempts may have run. Wait for the quota to reset or replenish the provider account, then submit a new Call."
+rate_limited:
+  title: "Rate Limited"
+  cases:
+    - context: request
+      status: 429
+      meaning: "The caller exceeded the content-read rate limit."
+      action: "Wait for the `Retry-After` interval and send the request again."
+refused:
+  title: "Provider refused the request"
+  cases:
+    - context: failed_call
+      meaning: "The provider explicitly refused the request."
+      action: "Change the input or request; repeating the same Call will not be accepted."
+regex_timeout:
+  title: "Schema regex budget exhausted"
+  cases:
+    - context: failed_call
+      meaning: "Validating the answer against a schema regular expression exhausted its time budget."
+      action: "Simplify the schema's regular expression and submit a new Call."
+request_error:
+  title: "Provider rejected the request"
+  cases:
+    - context: failed_call
+      meaning: "The provider rejected the request as invalid for every Deployment in the chain."
+      action: "Fix the request, such as its parameters or content, before submitting a new Call."
+request_invalid:
+  title: "Request Invalid"
+  cases:
+    - context: request
+      status: 400
+      meaning: "The request is malformed or semantically unacceptable; the detail names the refused member where one exists."
+      action: "Fix the request as the problem detail describes and send it again."
+retry_quota_exhausted:
+  title: "Retry quota exhausted"
+  cases:
+    - context: failed_call
+      meaning: "The Call had no retry allowance left to continue."
+      action: "Read the Call's `charge` first; earlier Attempts may have run. Wait for the retry allowance to refill, then submit a new Call with a new idempotency key."
+rung_misconfigured:
+  title: "Deployment misconfigured"
+  cases:
+    - context: failed_call
+      meaning: "The provider refused the Deployment's own configuration, credential, permission or model."
+      action: "Contact the platform team to fix the Deployment; a new Call will not help until it is corrected."
+schema_invalid:
+  title: "Schema Invalid"
+  cases:
+    - context: request
+      status: 400
+      meaning: "The `output_schema` is not a usable JSON Schema object."
+      action: "Fix the `output_schema` and send the request again."
+schema_rejected:
+  title: "Answer schema rejected"
+  cases:
+    - context: failed_call
+      meaning: "The answer schema could not be checked: no answer schema was present, or the schema does not compile."
+      action: "Fix the `output_schema` or use a supported schema feature, then submit a new Call."
+selector_unavailable:
+  title: "Selector Unavailable"
+  cases:
+    - context: request
+      status: 422
+      meaning: "The granted model reference matches no Deployment in the catalog."
+      action: "Choose a model reference that the catalog serves."
+truncated:
+  title: "Output truncated"
+  cases:
+    - context: failed_call
+      meaning: "The model stopped before finishing because the output budget or the input context window ran out."
+      action: "For an output limit, submit a new Call with a larger `max_tokens`; for a full context window, shorten the prompt or use a model reference with a larger context window."
+unauthenticated:
+  title: "Unauthenticated"
+  cases:
+    - context: request
+      status: 401
+      meaning: "The presented credential was not accepted."
+      action: "Supply a valid credential and send the request again."
+unavailable:
+  title: "Service Unavailable"
+  cases:
+    - context: request
+      status: 503
+      meaning: "Gearbox could not decide because a bounded resource was full, so the same request may succeed shortly."
+      action: "If this answered a request that creates a Call (`POST /v1/calls`) or a network error interrupted one, resend it unchanged with the SAME `Idempotency-Key`, with backoff — a new key risks a duplicate Call. Retry any other request as it was. Honour `Retry-After`."
+unsupported:
+  title: "Unsupported"
+  cases:
+    - context: request
+      status: 400
+      meaning: "The request uses a feature or block type that Gearbox does not serve."
+      action: "Remove the unsupported feature or use a supported alternative."
+validation:
+  title: "Answer failed schema validation"
+  cases:
+    - context: failed_call
+      meaning: "The answer did not validate against the output schema."
+      action: "Submit a new Call with a clearer instruction or a different model reference, or simplify the schema."

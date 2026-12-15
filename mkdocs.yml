@@ -73,6 +73,7 @@ nav:
       - Python client: guides/python.md
   - Reference:
       - The OpenAPI document: reference/spec.md
+      - Problem types: problems/index.md
       - API reference:
           - Overview: reference/api/index.md
           - Calls: reference/api/calls.md
