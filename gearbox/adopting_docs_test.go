@@ -123,6 +123,9 @@ func TestSkillGoSnippetReportsFailedCall(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 		t.Fatalf("snippet exited %v, want exit 1\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
 	}
+	if !strings.Contains(stdout.String(), "call: 11111111-1111-4111-8111-111111111111") {
+		t.Errorf("stdout missing call id:\n%s", stdout.String())
+	}
 	if !strings.Contains(stdout.String(), "charge: 7 micro-USD") {
 		t.Errorf("stdout missing charge:\n%s", stdout.String())
 	}
@@ -242,9 +245,12 @@ func TestSkillAndQuickstartGoSnippetsRunWithAndWithoutCA(t *testing.T) {
 			if tc.key != "" {
 				env = append(env, "GBX_IDEMPOTENCY_KEY="+tc.key)
 			}
-			_, stderr, code := run(skillBinary, env...)
+			stdout, stderr, code := run(skillBinary, env...)
 			if code != 0 {
 				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			if !strings.Contains(stdout, "call: 11111111-1111-4111-8111-111111111111") {
+				t.Fatalf("stdout missing call id: %q", stdout)
 			}
 			gotRequests, gotAuths, gotKeys := snapshot()
 			if len(gotRequests) != 1 || gotRequests[0] != "POST /v1/calls" {
@@ -272,6 +278,9 @@ func TestSkillAndQuickstartGoSnippetsRunWithAndWithoutCA(t *testing.T) {
 		)
 		if code != 0 {
 			t.Fatalf("exit %d: %s", code, stderr)
+		}
+		if !strings.Contains(stdout, "call: 11111111-1111-4111-8111-111111111111") {
+			t.Fatalf("stdout = %q, want the Call id", stdout)
 		}
 		if !strings.Contains(stdout, "charge: 0 micro-USD") {
 			t.Fatalf("stdout = %q, want the Call charge", stdout)

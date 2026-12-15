@@ -55,9 +55,12 @@ serves this skill and the OpenAPI document from the same pinned SDK; after the
 first release, pin to the release tag instead of `main`. See
 https://steadfast-ly.github.io/gearbox-sdk/guides/installing/ .
 
-Go — write code that imports the SDK first, then fetch the module and tidy:
+Go — in a fresh directory start the module (`go mod init <module>`; skip in an
+existing module), write code that imports the SDK first, then fetch the module
+and tidy:
 
 ```sh
+go mod init <module>
 go get github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713
 go mod tidy
 ```
@@ -68,12 +71,17 @@ Python:
 pip install "steadfast-gearbox @ git+https://github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713#subdirectory=python"
 ```
 
+The Python examples import `httpx` directly for CA trust; `httpx` is a runtime
+dependency of the SDK and is installed with it.
+
 ## Minimal Call
 
 `GBX_ALIAS` is the alias name the human gave you. `GBX_IDEMPOTENCY_KEY` is
 optional: when set it is the Call's idempotency key; when unset the SDK
 generates one. Work that can be retried or re-run — Jobs, queue consumers,
-agent retries — must pass a stable key derived from the unit of work.
+agent retries — must pass a stable key derived from the unit of work. The
+snippets print the Call id with the charge, so a rerun with the same key
+visibly replays the same Call.
 
 ### Go
 
@@ -128,7 +136,7 @@ func main() {
 			Role:    gearbox.MessageRoleUser,
 			Content: []gearbox.ContentBlock{{Type: gearbox.ContentBlockTypeText, Text: &text}},
 		}},
-	}, gearbox.WithIdempotencyKey(os.Getenv("GBX_IDEMPOTENCY_KEY")))
+	}, gearbox.WithIdempotencyKey(os.Getenv("GBX_IDEMPOTENCY_KEY"))) // empty key: SDK generates one
 	if err != nil {
 		var problem *gearbox.Error
 		if errors.As(err, &problem) {
@@ -138,6 +146,7 @@ func main() {
 		}
 		os.Exit(1)
 	}
+	fmt.Printf("call: %s\n", result.Call.Id.String())
 	fmt.Printf("charge: %d micro-USD\n", result.Call.Charge)
 	if result.Call.State != gearbox.CallStateSucceeded {
 		if result.Call.Error != nil {
@@ -200,6 +209,7 @@ with gearbox.Client(
     except gearbox.GearboxError as error:
         print(f"{error.problem_type} ({error.status}): {error.detail}")
         raise SystemExit(1) from error
+    print(f"call: {result.call.id}")
     print(f"charge: {result.call.charge} micro-USD")
     if result.call.state != "succeeded":
         if result.call.error is not None:

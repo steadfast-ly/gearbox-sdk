@@ -20,7 +20,10 @@ pick the section for your language.
 
 ## 1. Install the client
 
-Follow [Installing](installing.md).
+Install the Gearbox SDK for your language: the Go module
+`github.com/steadfast-ly/gearbox-sdk` (package `gearbox`), or the Python package
+`steadfast-gearbox` (import `gearbox`). Follow [Installing](installing.md) for
+the pinned versions.
 
 ## 2. Set the connection settings
 
@@ -42,8 +45,10 @@ instead of a static key.
 
 Write `main.go` with the program below; it imports the SDK and creates a
 synchronous Call with `Run`, trusting `GBX_CA_FILE` when it is set, prints the
-answer text and the Call's charge, and handles a problem error. Then fetch the
-pinned module and tidy its dependencies.
+Call id, the answer text and the Call's charge, and handles a problem error.
+Then run the commands below from that directory: start the module in a fresh
+directory (skip `go mod init` in an existing module), fetch the pinned module,
+tidy, and run.
 
 ```go
 package main
@@ -108,7 +113,13 @@ func main() {
 
 	if result.Call.State != gearbox.CallStateSucceeded {
 		if result.Call.Error != nil {
-			fmt.Fprintf(os.Stderr, "%s: %s\n", result.Call.Error.Type, result.Call.Error.Title)
+			code := result.Call.Error.ProblemType()
+			switch code {
+			case "policy_denied":
+				fmt.Fprintln(os.Stderr, "policy_denied: check the alias and policy")
+			default:
+				fmt.Fprintf(os.Stderr, "%s: %s\n", code, result.Call.Error.Title)
+			}
 		} else {
 			fmt.Fprintf(os.Stderr, "call ended %s\n", result.Call.State)
 		}
@@ -121,13 +132,16 @@ func main() {
 			}
 		}
 	}
+	fmt.Printf("call: %s\n", result.Call.Id.String())
 	fmt.Printf("charge: %d micro-USD\n", result.Call.Charge)
 }
 ```
 
 ```sh
+go mod init <module>   # fresh directory only; skip in an existing module
 go get github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713
 go mod tidy
+go run .
 ```
 
 `go mod tidy` must run after the code imports the SDK: with no such import it
@@ -135,6 +149,12 @@ removes the requirement, and a later tidy resolves the import to the branch tip
 instead of the pin.
 
 ## 4. Python
+
+Install the package first (the pin is on [Installing](installing.md)):
+
+```sh
+pip install "steadfast-gearbox @ git+https://github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713#subdirectory=python"
+```
 
 The Python client has the same flow. `run` accepts the Call and waits for a
 terminal state.
@@ -174,11 +194,19 @@ with gearbox.Client(
         raise SystemExit(1) from error
 
     if result.call.state != "succeeded":
-        print(f"call ended {result.call.state}: {result.call.error}")
+        if result.call.error is not None:
+            code = result.call.error.problem_type
+            if code == "policy_denied":
+                print("policy_denied: check the alias and policy")
+            else:
+                print(f"{code}: {result.call.error.title}")
+        else:
+            print(f"call ended {result.call.state}")
         raise SystemExit(1)
     for block in result.call.content or []:
         if block.type == "text" and block.text is not None:
             print(block.text)
+    print(f"call: {result.call.id}")
     print(f"charge: {result.call.charge} micro-USD")
 ```
 

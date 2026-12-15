@@ -370,6 +370,7 @@ def test_integration_guide_snippets_run(
 def test_quickstart_guide_snippets_use_ca(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     ca_file, _, _ = _generate_ca_and_leaf(tmp_path)
     monkeypatch.setenv("GBX_URL", "https://gearbox.example.com")
@@ -381,6 +382,9 @@ def test_quickstart_guide_snippets_use_ca(
     assert isinstance(interceptor.supplied[0], httpx.HTTPTransport)
     assert len(interceptor.wrapped) == 1
     assert interceptor.wrapped[0].requests == 1
+    output = capsys.readouterr().out
+    assert f"call: {CALL_ID}" in output
+    assert "charge: 0 micro-USD" in output
 
 
 @pytest.mark.parametrize("with_ca", [False, True])
@@ -453,6 +457,7 @@ def test_skill_python_snippet_reports_failed_call(
         )
     assert exited.value.code == 1
     output = capsys.readouterr().out
+    assert f"call: {CALL_ID}" in output
     assert "charge: 7 micro-USD" in output
     assert "policy_denied: check the alias and policy" in output
 

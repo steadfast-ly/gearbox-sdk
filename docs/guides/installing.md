@@ -12,9 +12,11 @@ Write the code that imports the SDK first:
 import "github.com/steadfast-ly/gearbox-sdk/gearbox"
 ```
 
-Then fetch the pinned module and tidy its dependencies:
+Then start the module in a fresh directory (skip the `go mod init` line in an
+existing module), fetch the pinned module, and tidy its dependencies:
 
 ```sh
+go mod init <module>
 go get github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713
 go mod tidy
 ```
@@ -38,6 +40,9 @@ pip install "steadfast-gearbox @ git+https://github.com/steadfast-ly/gearbox-sdk
 ```python
 import gearbox
 ```
+
+The Python examples import `httpx` directly for CA trust; `httpx` is a runtime
+dependency of `steadfast-gearbox`, so the install above provides it.
 
 Python 3.11 or newer. The pydantic-ai `Model` adapter is an optional extra
 from the same pinned commit:
