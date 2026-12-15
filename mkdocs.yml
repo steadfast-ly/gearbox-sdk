@@ -72,11 +72,15 @@ nav:
       - Versioning: concepts/versioning.md
   - Guides:
       - Adopting Gearbox: guides/adopting.md
+      - Kubernetes: guides/kubernetes.md
+      - Getting admitted: guides/getting-admitted.md
       - Static keys: guides/static-keys.md
       - Other languages (HTTP): guides/http.md
       - Go client: guides/go.md
       - Python client: guides/python.md
       - Troubleshooting: guides/troubleshooting.md
+  - Operators:
+      - Admitting callers: operators/admitting-callers.md
   - Reference:
       - The OpenAPI document: reference/spec.md
       - Problem types: problems/index.md

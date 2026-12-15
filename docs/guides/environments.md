@@ -13,11 +13,11 @@ of their own.
 
 | Setting | Per-environment value |
 | --- | --- |
-| Base URL | `https://gearbox.example.com` on the ingress listener, or `<gearbox-service>:<port>` in-cluster; your platform team gives you the in-cluster host and port. |
+| Base URL | `https://gearbox.example.com` on the ingress listener, or `https://<gearbox-service>:<port>` in-cluster; [your platform team](getting-admitted.md) gives you the in-cluster host and port. |
 | Token audience | `gearbox.<instance>` — a projected ServiceAccount token must be minted for the environment's Instance audience. |
-| CA bundle | In-cluster Instances use a private CA; mount the Instance's CA bundle and trust it in your HTTP transport. The ingress listener presents a public certificate, so no CA bundle is needed. |
+| CA bundle | In-cluster Instances use a private CA; mount the Instance's CA bundle and trust it in your HTTP transport ([Kubernetes](kubernetes.md)). The ingress listener presents a public certificate, so no CA bundle is needed. |
 | Alias names | The Instance configures which Aliases each Caller may use. Keep the same alias names in every environment so code does not change. |
-| Day caps | Each environment sets its own caps per Caller, optionally per Alias or Selector; previews usually get a lower cap. |
+| Day caps | Each environment sets its own caps per Caller, optionally per Alias or Selector. A rule-admitted preview has no day cap unless the platform adds one for that exact namespace name. |
 | Credentials | Each environment supplies or holds its own provider credentials; `credential_providers` and `instance_credentials` are per Instance. |
 
 Keep the application environment-agnostic: read the base URL, token source or
@@ -76,6 +76,8 @@ client = gearbox.Client(
     token=gearbox.token_file(os.environ["GBX_TOKEN_FILE"]),
     transport=httpx.HTTPTransport(verify=verify),
 )
+view = client.aliases()
+print(view.revision)
 ```
 
 On the ingress listener, replace the token file with a static key from your
@@ -83,7 +85,7 @@ secret store; see [Static keys](static-keys.md). The token source is read for
 every request, so a rotated ServiceAccount token is picked up without
 rebuilding the client.
 
-## Preview environments
+## Preview environments {: #preview-environments }
 
 Preview environments are created on demand and call the Instance of the
 environment they run beside, normally staging. They never get an Instance of
@@ -110,3 +112,7 @@ namespace label it owns; a namespace-name rule needs no apiserver label read
 but still needs the matching NetworkPolicy label; an explicit Caller per
 preview gives each preview its own policy, credentials and cap, at the cost of
 adding and removing it with each environment.
+
+Rule-admitted previews have no day cap unless the platform adds one per exact
+namespace name. Choose an explicit Caller per preview or the shared static key
+when previews need a cap.

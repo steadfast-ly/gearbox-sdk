@@ -1,21 +1,23 @@
 # Troubleshooting
 
-Find the symptom, then the cause and the fix. Problem pages describe the
-stable `type` URI to branch on.
+Find the symptom, then the cause and the fix. Every problem `type` is a URI
+whose last path segment is the code; branch on that last segment, for example
+`unauthenticated` from
+`https://steadfast-ly.github.io/gearbox-sdk/problems/unauthenticated`.
 
 ## Connection and TLS
 
 | Symptom | Cause | Fix | Problem page |
 | --- | --- | --- | --- |
-| Connect timeout or connection refused | The Instance's NetworkPolicy does not admit your namespace or labels, or the host/port is wrong | Check the base URL your platform team gave you (`<gearbox-service>:<port>` in-cluster) and ask them to admit your namespace or labels on the listener port. See [Environments](environments.md). | — |
-| TLS `unknown authority` or certificate verification failure | The in-cluster Instance uses a private CA and the client has no CA bundle | Mount the Instance's CA bundle and trust it in your HTTP transport; see [Environments](environments.md). On the ingress listener use the public certificate with no CA bundle. | — |
+| Connect timeout or connection refused | The Instance's NetworkPolicy does not admit your namespace or labels, or the host/port is wrong | Check the base URL your platform team gave you (`https://<gearbox-service>:<port>` in-cluster) and ask them to admit your namespace or labels on the listener port. See [Getting admitted](getting-admitted.md) and [Kubernetes](kubernetes.md). | — |
+| TLS `unknown authority` or certificate verification failure | The in-cluster Instance uses a private CA and the client has no CA bundle | Mount the Instance's CA bundle and trust it in your HTTP transport; see [Kubernetes](kubernetes.md) and [Environments](environments.md). On the ingress listener use the public certificate with no CA bundle. | — |
 
 ## HTTP problems
 
 | Symptom | Cause | Fix | Problem page |
 | --- | --- | --- | --- |
 | `401 unauthenticated` | Wrong token audience, an expired or missing token, a bad static key, or a credential presented on the wrong listener | Use a projected ServiceAccount token minted for the Instance's `gearbox.<instance>` audience on the in-cluster listener, or a static key on the ingress listener. Check expiry and the `Authorization: Bearer` header. See [Callers and authentication](../concepts/callers.md). | [`unauthenticated`](../problems/unauthenticated.md) |
-| `403 forbidden` | The credential authenticated, but the identity is not a declared Caller or lacks the route's scope (`calls:write` for accepting or cancelling Calls, writing credentials and listing aliases; `calls:read` for reading Calls, Sessions and usage) | Ask your platform team to configure your Caller and scopes. An alias or model the Caller's policy does not grant is `422 policy_denied`, not `403`. | [`forbidden`](../problems/forbidden.md) |
+| `403 forbidden` | The credential authenticated, but the identity is not a declared Caller or lacks the route's scope (`calls:write` for accepting or cancelling Calls, writing credentials and listing aliases; `calls:read` for reading Calls, Sessions and usage) | Ask your platform team to configure your Caller and scopes; see [Getting admitted](getting-admitted.md). An alias or model the Caller's policy does not grant is `422 policy_denied`, not `403`. | [`forbidden`](../problems/forbidden.md) |
 | `404 not_found` | Wrong Call id, or the Call belongs to another Caller — the two are deliberately indistinguishable | Check the Call id and that you use the Caller that sent it. | [`not_found`](../problems/not_found.md) |
 | `409 idempotency_conflict` | The same `Idempotency-Key` was reused with a different request body | Use a new key for a different body, or resend the original body unchanged. | [`idempotency_conflict`](../problems/idempotency_conflict.md) |
 | `422 credential_missing` | The Call needs a supplied credential for a provider in its chain and none was sent | Supply a credential for every provider the Call may use in `Gearbox-Credentials`; see [Supplied credentials and identity](../concepts/credentials.md). | [`credential_missing`](../problems/credential_missing.md) |
@@ -37,8 +39,8 @@ and [Problem types](../problems/index.md).
 
 A `failed` Call is an HTTP `200`: the request succeeded and the model work did
 not. Read `state`, the embedded `error` problem and `charge`. `error.type` is
-the failure code; each code links to its page under
-[Problem types](../problems/index.md) and is explained in
+a URI whose last path segment is the failure code; each code links to its page
+under [Problem types](../problems/index.md) and is explained in
 [Errors and problem types](../concepts/errors.md).
 
 A failed Call is terminal. Inside the Replay window, replaying the same key

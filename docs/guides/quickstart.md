@@ -5,14 +5,15 @@ pick the section for your language.
 
 !!! note "Before you start"
 
-    Ask your platform team for two things:
+    [Ask your platform team](getting-admitted.md) for two things:
 
     - the **base URL** of your environment's Instance — `https://gearbox.example.com`
-      on the ingress listener, or `<gearbox-service>:<port>` in-cluster;
+      on the ingress listener, or `https://<gearbox-service>:<port>` in-cluster;
     - a **credential** — a static API key on the ingress listener, or a
       projected ServiceAccount token in-cluster.
 
-    [Static keys](static-keys.md) covers the ingress path and
+    [Static keys](static-keys.md) covers the ingress path,
+    [Kubernetes](kubernetes.md) covers calling from a pod, and
     [Callers and authentication](../concepts/callers.md) covers both listeners.
     The alias used below, `chat`, must be one your platform team configured for
     your Caller; see [Environments](environments.md).
@@ -30,8 +31,10 @@ export GBX_URL="https://gearbox.example.com"
 export GBX_API_KEY="<your-api-key>"
 ```
 
-For the in-cluster listener, use the host and port your platform team gives
-you and point the client at the projected token file instead of a static key.
+For the in-cluster listener, use `https://<gearbox-service>:<port>` and set up
+the CA trust described in [Trust the Instance CA](kubernetes.md#trust-the-instance-ca)
+before running the example. Point the client at the projected token file
+instead of a static key.
 
 ## 3. Go
 
@@ -138,7 +141,7 @@ with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as c
 A `failed` Call is returned, not raised: check `result.call.state` and
 `result.call.error`. An HTTP problem such as `401 unauthenticated` or
 `429 budget_exceeded` is raised as an error carrying `problem_type` (Python)
-or matched with `errors.Is` (Go).
+or matched with `errors.As` (Go).
 
 ## Next steps
 

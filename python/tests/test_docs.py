@@ -1,21 +1,35 @@
 from __future__ import annotations
 
 import asyncio
+import http.server
 import json
+import os
 import re
 import shlex
+import ssl
+import subprocess
+import sys
+import threading
+from datetime import UTC, datetime, timedelta
+from ipaddress import IPv4Address
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
 
 import httpx
+import jsonschema
 import pytest
 import yaml
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 import gearbox
 import gearbox.client as gearbox_client_module
 
 from .conftest import (
+    PROBLEM_BASE,
     ROOT,
     call_payload,
     make_async_client,
@@ -106,11 +120,105 @@ def handler(request: httpx.Request) -> httpx.Response:
     raise AssertionError(f"unexpected guide request: {request.method} {path}")
 
 
+def _generate_ca_and_leaf(directory: Path) -> tuple[Path, Path, Path]:
+    now = datetime.now(UTC)
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Gearbox test CA")])
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .sign(ca_key, hashes.SHA256())
+    )
+    leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    leaf_cert = (
+        x509.CertificateBuilder()
+        .subject_name(leaf_name)
+        .issuer_name(ca_name)
+        .public_key(leaf_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.DNSName("localhost"), x509.IPAddress(IPv4Address("127.0.0.1"))]
+            ),
+            critical=False,
+        )
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    ca_path = directory / "ca.pem"
+    cert_path = directory / "cert.pem"
+    key_path = directory / "key.pem"
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    cert_path.write_bytes(leaf_cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        leaf_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return ca_path, cert_path, key_path
+
+
+class _WrappedMockTransport(httpx.BaseTransport):
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self.inner = inner
+        self.requests = 0
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.requests += 1
+        return handler(request)
+
+    def close(self) -> None:
+        self.inner.close()
+
+
+class _WrappedMockAsyncTransport(httpx.AsyncBaseTransport):
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self.inner = inner
+        self.requests = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.requests += 1
+        return handler(request)
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
+
+
 class _InterceptHttpx:
-    """Replace gearbox.client's httpx module so a constructed client uses the mock."""
+    """Route gearbox.client through the mock while preserving a supplied transport."""
 
     def __init__(self, real: object) -> None:
         self._real = real
+        self.supplied: list[httpx.BaseTransport] = []
+        self.wrapped: list[_WrappedMockTransport] = []
+        self.supplied_async: list[httpx.AsyncBaseTransport] = []
+        self.wrapped_async: list[_WrappedMockAsyncTransport] = []
 
     def __getattr__(self, name: str) -> object:
         if name == "Client":
@@ -120,17 +228,33 @@ class _InterceptHttpx:
         return getattr(self._real, name)
 
     def _client(self, *args: object, **kwargs: object) -> httpx.Client:
-        kwargs["transport"] = httpx.MockTransport(handler)
         kwargs.setdefault("follow_redirects", False)
+        transport = kwargs.get("transport")
+        if transport is None:
+            kwargs["transport"] = httpx.MockTransport(handler)
+        else:
+            assert isinstance(transport, httpx.BaseTransport)
+            self.supplied.append(transport)
+            wrapped = _WrappedMockTransport(transport)
+            self.wrapped.append(wrapped)
+            kwargs["transport"] = wrapped
         return httpx.Client(*args, **kwargs)
 
     def _async_client(self, *args: object, **kwargs: object) -> httpx.AsyncClient:
-        kwargs["transport"] = httpx.MockTransport(handler)
         kwargs.setdefault("follow_redirects", False)
+        transport = kwargs.get("transport")
+        if transport is None:
+            kwargs["transport"] = httpx.MockTransport(handler)
+        else:
+            assert isinstance(transport, httpx.AsyncBaseTransport)
+            self.supplied_async.append(transport)
+            wrapped = _WrappedMockAsyncTransport(transport)
+            self.wrapped_async.append(wrapped)
+            kwargs["transport"] = wrapped
         return httpx.AsyncClient(*args, **kwargs)
 
 
-def run_guide(guide: Path) -> None:
+def run_guide(guide: Path) -> _InterceptHttpx:
     """Execute every Python block of a guide, in order, against the mock API."""
     markdown = guide.read_text(encoding="utf-8")
     blocks = re.findall(r"```python\n(.*?)```", markdown, re.S)
@@ -138,6 +262,7 @@ def run_guide(guide: Path) -> None:
 
     sync_client = make_client(handler)
     async_client = make_async_client(handler)
+    interceptor = _InterceptHttpx(httpx)
     namespace: dict[str, object] = {
         "gearbox": gearbox,
         "asyncio": asyncio,
@@ -145,7 +270,7 @@ def run_guide(guide: Path) -> None:
         "async_client": async_client,
     }
     try:
-        with mock.patch.object(gearbox_client_module, "httpx", _InterceptHttpx(httpx)):
+        with mock.patch.object(gearbox_client_module, "httpx", interceptor):
             for block in blocks:
                 exec(compile(block, str(guide), "exec"), namespace)
                 if "gearbox.AsyncClient(" in block:
@@ -161,6 +286,7 @@ def run_guide(guide: Path) -> None:
     finally:
         sync_client.close()
         run(async_client.close())
+    return interceptor
 
 
 def test_python_guide_snippets_run() -> None:
@@ -185,8 +311,128 @@ def test_integration_guide_snippets_run(
     monkeypatch.setenv("GBX_URL", "https://gearbox.example.com")
     monkeypatch.setenv("GBX_API_KEY", "api-key")
     monkeypatch.setenv("GBX_TOKEN_FILE", str(token_file))
-    monkeypatch.delenv("GBX_CA_FILE", raising=False)
-    run_guide(ROOT / "docs" / "guides" / guide)
+    if guide == "environments.md":
+        ca_file, _, _ = _generate_ca_and_leaf(tmp_path)
+        monkeypatch.setenv("GBX_CA_FILE", str(ca_file))
+    else:
+        monkeypatch.delenv("GBX_CA_FILE", raising=False)
+    interceptor = run_guide(ROOT / "docs" / "guides" / guide)
+    if guide == "environments.md":
+        assert len(interceptor.supplied) == 1
+        assert isinstance(interceptor.supplied[0], httpx.HTTPTransport)
+        assert len(interceptor.wrapped) == 1
+        assert interceptor.wrapped[0].requests == 1
+    else:
+        assert interceptor.supplied == []
+
+
+def test_kubernetes_guide_setup_uses_ca_and_rotates_token(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    ca_file, cert_file, key_file = _generate_ca_and_leaf(tmp_path)
+    seen: list[str] = []
+    calls: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _respond(self, payload: dict[str, object]) -> None:
+            body = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("Authorization", ""))
+            self._respond(
+                {
+                    "revision": "r1",
+                    "structured_output": {
+                        "dialect": "json-schema-2020-12",
+                        "repairs": {"min": 0, "max": 3, "default": 1},
+                    },
+                    "models": [],
+                }
+            )
+
+        def do_POST(self) -> None:
+            assert self.path == "/v1/calls"
+            calls.append(self.headers.get("Authorization", ""))
+            self._respond(
+                call_payload(
+                    "succeeded",
+                    content=[{"type": "text", "text": "hello"}],
+                    stop_reason="end_turn",
+                    usage=USAGE,
+                )
+            )
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        token_file = tmp_path / "token"
+        token_file.write_text("token-1\n", encoding="utf-8")
+        monkeypatch.setenv("GBX_URL", f"https://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("GBX_TOKEN_FILE", str(token_file))
+        monkeypatch.setenv("GBX_CA_FILE", str(ca_file))
+
+        markdown = (ROOT / "docs" / "guides" / "kubernetes.md").read_text(encoding="utf-8")
+        blocks = re.findall(r"```python\n(.*?)```", markdown, re.S)
+        assert len(blocks) == 1
+        namespace: dict[str, object] = {}
+        exec(compile(blocks[0], "kubernetes.md", "exec"), namespace)
+        client = namespace["client"]
+        assert isinstance(client, gearbox.Client)
+        try:
+            client.aliases()
+            token_file.write_text("token-2\n", encoding="utf-8")
+            client.aliases()
+        finally:
+            client.close()
+
+        assert seen == ["Bearer token-1", "Bearer token-2"]
+
+        untrusted = gearbox.Client(
+            f"https://127.0.0.1:{server.server_port}",
+            token=gearbox.token_file(str(token_file)),
+            transport=httpx.HTTPTransport(verify=ssl.create_default_context()),
+            retries=0,
+        )
+        try:
+            with pytest.raises(gearbox.TransportError):
+                untrusted.aliases()
+        finally:
+            untrusted.close()
+
+        token_file.write_text("token-3\n", encoding="utf-8")
+        completed = subprocess.run(
+            [sys.executable, str(ROOT / "docs" / "examples" / "kubernetes" / "client.py")],
+            env={
+                **os.environ,
+                "GBX_URL": f"https://127.0.0.1:{server.server_port}",
+                "GBX_TOKEN_FILE": str(token_file),
+                "GBX_CA_FILE": str(ca_file),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        assert "hello" in completed.stdout
+        assert "charge: 0 micro-USD" in completed.stdout
+        assert calls == ["Bearer token-3"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 def _load_spec() -> dict[str, object]:
@@ -228,24 +474,53 @@ def _url_path(raw: str) -> str:
     return raw
 
 
-def _body_properties(spec: dict[str, object]) -> set[str]:
-    schemas = spec["components"]["schemas"]
-    props: set[str] = set()
-    for name in ("CallRequest", "Message", "ContentBlock"):
-        props.update(schemas[name].get("properties", {}))
-    for variant in schemas["ModelRef"].get("oneOf", []):
-        props.update(variant.get("properties", {}))
-    return props
+def _resolve_schema(
+    spec: dict[str, object], node: object, seen: frozenset[str] = frozenset()
+) -> object:
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            assert ref.startswith("#/components/schemas/")
+            name = ref.rsplit("/", 1)[-1]
+            if name in seen:
+                raise AssertionError(f"recursive schema reference: {name}")
+            return _resolve_schema(spec, spec["components"]["schemas"][name], seen | {name})
+        return {key: _resolve_schema(spec, value, seen) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_resolve_schema(spec, item, seen) for item in node]
+    return node
 
 
-def _check_body_keys(value: object, allowed: set[str], where: str) -> None:
-    if isinstance(value, dict):
-        for key, item in value.items():
-            assert key in allowed, f"{where}: body field {key!r} is not in api/openapi.yaml"
-            _check_body_keys(item, allowed, where)
-    elif isinstance(value, list):
-        for item in value:
-            _check_body_keys(item, allowed, where)
+def _call_request_schema(spec: dict[str, object]) -> dict[str, object]:
+    schema = _resolve_schema(spec, {"$ref": "#/components/schemas/CallRequest"})
+    assert isinstance(schema, dict)
+    return schema
+
+
+def _validate_call_request(schema: dict[str, object], body: object, where: str) -> None:
+    try:
+        jsonschema.validate(instance=body, schema=schema)
+    except jsonschema.ValidationError as exc:
+        raise AssertionError(f"{where}: body does not match CallRequest: {exc.message}") from exc
+
+
+def _ts_body_to_json(text: str) -> object:
+    quoted = re.sub(r"([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)", r'\1"\2"\3', text)
+    quoted = re.sub(r'("delivery"\s*:\s*)delivery\b', r'\1"sync"', quoted)
+    quoted = re.sub(r",(\s*[}\]])", r"\1", quoted)
+    return json.loads(quoted)
+
+
+def _ts_problem_code(type_uri: str) -> str:
+    return type_uri.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _ts_retryable_create(status: int, problem: dict[str, object]) -> bool:
+    if status == 429:
+        return _ts_problem_code(str(problem["type"])) != "budget_exceeded"
+    if status == 503 and "call_id" in problem:
+        return False
+    return status >= 500
 
 
 def _curl_commands(block: str) -> list[list[str]]:
@@ -323,7 +598,7 @@ def _ts_fetch_calls(block: str) -> list[tuple[str, str, set[str], str | None]]:
         if headers_match is not None:
             headers_body = _balanced(content, headers_match.end() - 1, "{", "}")
             for key in re.findall(
-                r'(?:^|[,{]\s*)(?:"([^"]+)"|([A-Za-z][A-Za-z0-9-]*))\s*:',
+                r'(?:^|[,{])\s*(?:"([^"]+)"|([A-Za-z][A-Za-z0-9-]*))\s*:',
                 headers_body,
             ):
                 headers.add((key[0] or key[1]).lower())
@@ -343,36 +618,51 @@ def test_http_guide_curl_and_typescript_match_openapi() -> None:
     assert bash_blocks, "http.md has no curl examples"
     assert ts_blocks, "http.md has no TypeScript example"
 
-    allowed_body = _body_properties(spec)
+    call_request_schema = _call_request_schema(spec)
     standard_headers = {"authorization", "content-type"}
-    curl_headers: set[str] = set()
-    curl_methods: set[tuple[str, str]] = set()
+    curl_requests: list[tuple[str, str, set[str], object | None]] = []
     for block in bash_blocks:
         for args in _curl_commands(block):
             method, used_path, headers, body = _curl_request(args)
             template, _ = _match_path(spec, used_path)
+            header_names = {name.lower() for name in headers}
+            assert "authorization" in header_names, (
+                f"curl request to {template} has no Authorization header"
+            )
             assert method.lower() in spec["paths"][template], (
                 f"curl method {method} is not declared for {template}"
             )
             declared = _header_parameters(spec, template, method)
-            for name in headers:
-                lowered = name.lower()
-                assert lowered in standard_headers | declared, (
+            for name in header_names:
+                assert name in standard_headers | declared, (
                     f"curl header {name!r} is not declared on {method} {template}"
                 )
-                curl_headers.add(lowered)
-            if body is not None:
-                _check_body_keys(json.loads(body), allowed_body, "curl")
-            curl_methods.add((method.upper(), template))
+            parsed_body = json.loads(body) if body is not None else None
+            if parsed_body is not None:
+                _validate_call_request(
+                    call_request_schema, parsed_body, f"curl {method} {template}"
+                )
+            curl_requests.append((method.upper(), template, header_names, parsed_body))
 
-    assert ("POST", "/v1/calls") in curl_methods
-    assert "idempotency-key" in curl_headers
+    curl_creates = [
+        (headers, body)
+        for method, template, headers, body in curl_requests
+        if method == "POST" and template == "/v1/calls"
+    ]
+    assert curl_creates, "http.md has no curl create request"
+    for headers, body in curl_creates:
+        assert "authorization" in headers
+        assert "idempotency-key" in headers
+        assert body is not None, "curl create request has no body"
     assert "idempotency-key" in _header_parameters(spec, "/v1/calls", "POST")
 
-    ts_calls: list[tuple[str, str, set[str]]] = []
+    ts_requests: list[tuple[str, str, set[str], object | None]] = []
     for block in ts_blocks:
         for method, used_path, headers, body in _ts_fetch_calls(block):
             template, _ = _match_path(spec, used_path)
+            assert "authorization" in headers, (
+                f"TypeScript request to {template} has no Authorization header"
+            )
             assert method.lower() in spec["paths"][template], (
                 f"TypeScript method {method} is not declared for {template}"
             )
@@ -381,21 +671,52 @@ def test_http_guide_curl_and_typescript_match_openapi() -> None:
                 assert name in standard_headers | declared, (
                     f"TypeScript header {name!r} is not declared on {method} {template}"
                 )
-            if body is not None:
-                for key in re.findall(
-                    r'(?:^|[,{\s])(?:"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))\s*:',
-                    body,
-                ):
-                    name = key[0] or key[1]
-                    assert name in allowed_body, (
-                        f"TypeScript body field {name!r} is not in api/openapi.yaml"
-                    )
-            ts_calls.append((method.upper(), template, headers))
+            parsed_body = _ts_body_to_json(body) if body is not None else None
+            if parsed_body is not None:
+                _validate_call_request(
+                    call_request_schema, parsed_body, f"TypeScript {method} {template}"
+                )
+            ts_requests.append((method.upper(), template, headers, parsed_body))
 
+    ts_creates = [
+        (headers, body)
+        for method, template, headers, body in ts_requests
+        if method == "POST" and template == "/v1/calls"
+    ]
+    assert ts_creates, "TypeScript example has no create request"
+    for headers, body in ts_creates:
+        assert "authorization" in headers
+        assert "idempotency-key" in headers
+        assert body is not None, "TypeScript create request has no body"
     assert any(
-        method == "POST" and template == "/v1/calls" and "idempotency-key" in headers
-        for method, template, headers in ts_calls
-    ), "TypeScript create call must be POST /v1/calls with Idempotency-Key"
-    assert any(
-        method == "GET" and template == "/v1/calls/{id}" for method, template, _ in ts_calls
+        method == "GET" and template == "/v1/calls/{id}" for method, template, _, _ in ts_requests
     ), "TypeScript poll call must be GET /v1/calls/{id}"
+
+    problem_schema = spec["components"]["schemas"]["Problem"]
+    call_schema = spec["components"]["schemas"]["Call"]
+    unavailable = spec["components"]["responses"]["Unavailable"]
+    assert "type" in problem_schema["properties"]
+    assert "charge" in call_schema["properties"]
+    assert {"succeeded", "failed", "cancelled"} <= set(
+        call_schema["properties"]["state"]["x-open-enum"]
+    )
+    assert "Location" in unavailable["headers"]
+    assert "call_id" in unavailable["description"]
+    assert "call_id" in spec["paths"]["/v1/calls"]["post"]["description"]
+
+    ts_source = "\n".join(ts_blocks)
+    assert re.search(r'problemCode\(problem\.type\)\s*===\s*"budget_exceeded"', ts_source)
+    assert 'problem.type !== "budget_exceeded"' not in ts_source
+    assert "GBX_IDEMPOTENCY_KEY" in ts_source
+    assert "GBX_WAIT_SECONDS" in ts_source
+    assert 'response.headers.get("Location")' in ts_source
+    assert (
+        "budget_exceeded" in spec["components"]["responses"]["TooManyRequests"]["x-problem-types"]
+    )
+    budget_problem = {
+        "type": f"{PROBLEM_BASE}/budget_exceeded",
+        "title": "Budget Exceeded",
+        "status": 429,
+    }
+    assert not _ts_retryable_create(429, budget_problem)
+    assert _ts_retryable_create(429, {**budget_problem, "type": f"{PROBLEM_BASE}/queue_full"})

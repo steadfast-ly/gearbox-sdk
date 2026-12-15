@@ -28,6 +28,7 @@ var goDocPages = []struct {
 	{"../docs/guides/adopting.md", 5},
 	{"../docs/guides/quickstart.md", 1},
 	{"../docs/guides/environments.md", 1},
+	{"../docs/guides/kubernetes.md", 1},
 	{"../docs/guides/static-keys.md", 1},
 }
 

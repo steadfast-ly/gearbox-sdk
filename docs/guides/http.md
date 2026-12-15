@@ -30,14 +30,16 @@ followed by `GET /v1/calls/{id}` or a webhook.
    [Sync and async](../concepts/delivery.md).
 6. Read a `succeeded` Call's answer from `content` (text blocks), `output` (a
    schema Call), and its cost from `charge` in micro-USD. A `failed` Call
-   carries `error`, an embedded problem whose `type` is the failure code.
+   carries `error`, an embedded problem whose `type` is a problem URI whose
+   last path segment is the failure code.
 
-HTTP errors are `application/problem+json` problem documents. Branch on
-`type`: its URI is `https://steadfast-ly.github.io/gearbox-sdk/problems/<code>`
-and each code has a page under [Problem types](../problems/index.md). For
-example, `401` carries `.../unauthenticated`, documented at
-[unauthenticated](../problems/unauthenticated.md). Do not branch on `title`
-or `detail`.
+HTTP errors are `application/problem+json` problem documents. `type` is a URI
+such as `https://steadfast-ly.github.io/gearbox-sdk/problems/<code>`; branch
+on its last path segment, the code. Each code has a page under
+[Problem types](../problems/index.md). For example, `401` carries
+`.../unauthenticated`, documented at
+[unauthenticated](../problems/unauthenticated.md). Do not branch on the whole
+URI, `title`, or `detail`.
 
 ## curl
 
@@ -99,7 +101,8 @@ Node 20+; save as `call.mts` (top-level await needs ES modules) and run with
 `npx tsx call.mts`, or compile with `tsc`. `fetch` and `crypto.randomUUID` are
 built in, with no runtime dependencies. Set `GBX_DELIVERY=async` to accept and
 poll, or leave it unset for synchronous delivery with a poll if the wait
-returns `202`.
+returns `202`. `GBX_IDEMPOTENCY_KEY` supplies a persisted key; `GBX_WAIT_SECONDS`
+(default 300) bounds polling.
 
 ```ts
 function requireEnv(name: string): string {
@@ -110,12 +113,30 @@ function requireEnv(name: string): string {
   return value;
 }
 
+function problemCode(type: string): string {
+  const trimmed = type.replace(/\/+$/, "");
+  const slash = trimmed.lastIndexOf("/");
+  return slash === -1 ? trimmed : trimmed.slice(slash + 1);
+}
+
 const baseUrl = requireEnv("GBX_URL");
 const apiKey = requireEnv("GBX_API_KEY");
 const authorization = "Bearer " + apiKey;
 const delivery = process.env.GBX_DELIVERY === "async" ? "async" : "sync";
-const idempotencyKey = crypto.randomUUID();
-const maxAttempts = 5;
+const configuredKey = process.env.GBX_IDEMPOTENCY_KEY;
+const idempotencyKey = configuredKey ?? crypto.randomUUID();
+if (!configuredKey) {
+  // Real code derives or persists this key per unit of work, so a rerun
+  // replays the same Call instead of accepting a second one.
+  console.error(`Idempotency-Key: ${idempotencyKey}`);
+}
+const waitSeconds = Number(process.env.GBX_WAIT_SECONDS ?? "300");
+if (!Number.isFinite(waitSeconds) || waitSeconds <= 0) {
+  throw new Error("GBX_WAIT_SECONDS must be a positive number");
+}
+const deadlineAt = Date.now() + waitSeconds * 1000;
+const maxCreateAttempts = 5;
+const maxPollErrors = 5;
 
 type Call = {
   id: string;
@@ -133,11 +154,13 @@ type Problem = {
   call_id?: string;
 };
 
+type CreateOutcome = { call: Call } | { callId: string };
+
 class HttpError extends Error {
   readonly problem: Problem;
 
   constructor(problem: Problem) {
-    super(`${problem.status} ${problem.title}: ${problem.detail ?? problem.type}`);
+    super(`${problem.status} ${problemCode(problem.type)}: ${problem.detail ?? problem.title}`);
     this.problem = problem;
   }
 }
@@ -179,7 +202,7 @@ function retryDelaySeconds(attempt: number, response: Response | null): number {
 
 function isRetryableCreate(status: number, problem: Problem): boolean {
   if (status === 429) {
-    return problem.type !== "budget_exceeded";
+    return problemCode(problem.type) !== "budget_exceeded";
   }
   if (status === 503 && problem.call_id !== undefined) {
     return false;
@@ -187,14 +210,27 @@ function isRetryableCreate(status: number, problem: Problem): boolean {
   return status >= 500;
 }
 
+function callIdFromLocation(location: string): string {
+  const match = /\/v1\/calls\/([^/?#]+)/.exec(location);
+  if (match === null) {
+    throw new Error(`Location header has no Call id: ${location}`);
+  }
+  return decodeURIComponent(match[1]);
+}
+
 function terminal(state: string): boolean {
   return state === "succeeded" || state === "failed" || state === "cancelled";
 }
 
-async function pollCall(callId: string): Promise<Call> {
+async function pollCall(callId: string): Promise<Call | null> {
+  let consecutiveErrors = 0;
   let delay = 1;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    await sleep(delay);
+  while (Date.now() < deadlineAt) {
+    const remaining = (deadlineAt - Date.now()) / 1000;
+    await sleep(Math.min(delay, remaining));
+    if (Date.now() >= deadlineAt) {
+      break;
+    }
     let response: Response;
     try {
       response = await fetch(`${baseUrl}/v1/calls/${callId}`, {
@@ -202,36 +238,43 @@ async function pollCall(callId: string): Promise<Call> {
         headers: { Authorization: authorization },
       });
     } catch (error) {
-      if (attempt === maxAttempts) {
-        throw error;
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= maxPollErrors) {
+        break;
       }
-      delay = backoffSeconds(attempt + 1);
+      delay = backoffSeconds(consecutiveErrors);
       continue;
     }
     if (response.ok) {
+      consecutiveErrors = 0;
       const call = (await response.json()) as Call;
       if (terminal(call.state)) {
         return call;
       }
-      delay = backoffSeconds(attempt + 1);
+      delay = 1;
       continue;
     }
     const problem = await readProblem(response);
     const transient = response.status === 429 || response.status >= 500;
-    if (!transient || attempt === maxAttempts) {
+    if (!transient) {
       throw new HttpError(problem);
     }
+    consecutiveErrors += 1;
+    if (consecutiveErrors >= maxPollErrors) {
+      break;
+    }
     if (response.status === 429 || response.status === 503) {
-      delay = retryAfterSeconds(response) ?? backoffSeconds(attempt + 1);
+      delay = retryAfterSeconds(response) ?? backoffSeconds(consecutiveErrors);
     } else {
-      delay = backoffSeconds(attempt + 1);
+      delay = backoffSeconds(consecutiveErrors);
     }
   }
-  throw new Error("poll attempts exhausted");
+  console.error(`gave up waiting for Call ${callId}; resume with GET /v1/calls/${callId}`);
+  return null;
 }
 
-async function createCall(): Promise<Call> {
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+async function createCall(): Promise<CreateOutcome> {
+  for (let attempt = 1; attempt <= maxCreateAttempts; attempt += 1) {
     let response: Response;
     try {
       response = await fetch(`${baseUrl}/v1/calls`, {
@@ -247,26 +290,35 @@ async function createCall(): Promise<Call> {
           messages: [
             {
               role: "user",
-              content: [{ type: "text", text: "Reply with one short sentence." }],
-            },
-          ],
+              content: [{ type: "text", text: "Reply with one short sentence." }]
+            }
+          ]
         }),
       });
     } catch (error) {
-      if (attempt === maxAttempts) {
+      if (attempt === maxCreateAttempts) {
         throw error;
       }
       await sleep(retryDelaySeconds(attempt, null));
       continue;
     }
     if (response.ok) {
-      return (await response.json()) as Call;
+      return { call: (await response.json()) as Call };
+    }
+    const location = response.headers.get("Location");
+    if (response.status === 503 && location !== null) {
+      return { callId: callIdFromLocation(location) };
     }
     const problem = await readProblem(response);
     if (response.status === 503 && problem.call_id !== undefined) {
-      return await pollCall(problem.call_id);
+      return { callId: problem.call_id };
     }
-    if (!isRetryableCreate(response.status, problem) || attempt === maxAttempts) {
+    if (response.status === 429 && problemCode(problem.type) === "budget_exceeded") {
+      throw new Error(
+        `429 budget_exceeded: wait for the day cap to reset (Retry-After: ${response.headers.get("Retry-After") ?? "unknown"}) before sending a new Call`,
+      );
+    }
+    if (!isRetryableCreate(response.status, problem) || attempt === maxCreateAttempts) {
       throw new HttpError(problem);
     }
     await sleep(retryDelaySeconds(attempt, response));
@@ -275,25 +327,43 @@ async function createCall(): Promise<Call> {
 }
 
 async function main(): Promise<void> {
-  let call = await createCall();
-  if (!terminal(call.state)) {
-    call = await pollCall(call.id);
-  }
-  if (call.state === "succeeded") {
-    for (const block of call.content ?? []) {
-      if (block.type === "text" && block.text !== undefined) {
-        console.log(block.text);
-      }
+  try {
+    const outcome = await createCall();
+    let call: Call | null;
+    if ("callId" in outcome) {
+      call = await pollCall(outcome.callId);
+    } else if (terminal(outcome.call.state)) {
+      call = outcome.call;
+    } else {
+      call = await pollCall(outcome.call.id);
     }
-    console.log(`charge: ${call.charge} micro-USD`);
-    return;
+    if (call === null) {
+      process.exitCode = 1;
+      return;
+    }
+    if (call.state === "succeeded") {
+      for (const block of call.content ?? []) {
+        if (block.type === "text" && block.text !== undefined) {
+          console.log(block.text);
+        }
+      }
+      console.log(`charge: ${call.charge} micro-USD`);
+      return;
+    }
+    if (call.error) {
+      console.error(`${problemCode(call.error.type)}: ${call.error.detail ?? call.error.title}`);
+    } else {
+      console.error(`call ended ${call.state}`);
+    }
+    process.exitCode = 1;
+  } catch (error) {
+    if (error instanceof Error) {
+      console.error(error.message);
+    } else {
+      console.error(error);
+    }
+    process.exitCode = 1;
   }
-  if (call.error) {
-    console.error(`${call.error.type}: ${call.error.detail ?? call.error.title}`);
-  } else {
-    console.error(`call ended ${call.state}`);
-  }
-  process.exitCode = 1;
 }
 
 await main();
