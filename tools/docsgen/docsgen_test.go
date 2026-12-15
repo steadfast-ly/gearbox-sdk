@@ -333,6 +333,107 @@ func TestReferenceLinksResolve(t *testing.T) {
 	}
 }
 
+// The coding-agent skill and guide must point at pages that exist, and the
+// skill must carry the front matter agents use to discover it.
+func TestAgentDocsLinksAndSkillFrontMatter(t *testing.T) {
+	doc := mustLoad(t)
+	entries := mustLoadProblems(t)
+	root := t.TempDir()
+	copyDocsTree(t, filepath.Join(docsRoot, "docs"), root)
+	if err := generate(doc, filepath.Join(root, "reference", "api")); err != nil {
+		t.Fatalf("generate reference: %v", err)
+	}
+	if err := generateProblems(entries, filepath.Join(root, "problems")); err != nil {
+		t.Fatalf("generate problems: %v", err)
+	}
+	files := readTree(t, root)
+
+	skillPath := filepath.Join(docsRoot, "skills", "gearbox", "SKILL.md")
+	skillData, err := os.ReadFile(skillPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", skillPath, err)
+	}
+	skill := string(skillData)
+	if !strings.HasPrefix(skill, "---\n") {
+		t.Fatal("SKILL.md has no front matter")
+	}
+	rest := skill[len("---\n"):]
+	end := strings.Index(rest, "\n---\n")
+	if end < 0 {
+		t.Fatal("SKILL.md front matter is not closed")
+	}
+	var meta struct {
+		Name        string `yaml:"name"`
+		Description string `yaml:"description"`
+	}
+	if err := yaml.Unmarshal([]byte(rest[:end]), &meta); err != nil {
+		t.Fatalf("SKILL.md front matter: %v", err)
+	}
+	if meta.Name != "gearbox" {
+		t.Errorf("SKILL.md name = %q, want gearbox", meta.Name)
+	}
+	if strings.TrimSpace(meta.Description) == "" {
+		t.Error("SKILL.md description is empty")
+	}
+
+	const sitePrefix = "https://steadfast-ly.github.io/gearbox-sdk/"
+	siteURL := regexp.MustCompile(`https://steadfast-ly\.github\.io/gearbox-sdk/[A-Za-z0-9_./#-]*`)
+	agentPages := []struct {
+		name string
+		dir  string
+		text string
+	}{
+		{"skills/gearbox/SKILL.md", filepath.Join(docsRoot, "skills", "gearbox"), skill},
+		{"docs/guides/agents.md", "", ""},
+	}
+	agentsData, err := os.ReadFile(filepath.Join(docsRoot, "docs", "guides", "agents.md"))
+	if err != nil {
+		t.Fatalf("read agents.md: %v", err)
+	}
+	agentPages[1].text = string(agentsData)
+
+	for _, page := range agentPages {
+		for _, raw := range siteURL.FindAllString(page.text, -1) {
+			target := strings.TrimPrefix(raw, sitePrefix)
+			if i := strings.IndexByte(target, '#'); i >= 0 {
+				target = target[:i]
+			}
+			trimmed := strings.Trim(target, "/")
+			candidates := []string{"index.md"}
+			if trimmed != "" {
+				candidates = []string{trimmed + ".md", trimmed + "/index.md"}
+			}
+			found := false
+			for _, name := range candidates {
+				if _, ok := files[name]; ok {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s links to %s, but docs/%s does not exist", page.name, raw, candidates[0])
+			}
+		}
+		for _, match := range linkPattern.FindAllStringSubmatch(page.text, -1) {
+			target, anchor := match[1], match[2]
+			if page.name == "skills/gearbox/SKILL.md" {
+				if _, err := os.Stat(filepath.Join(page.dir, target)); err != nil {
+					t.Errorf("%s links to %s, which does not exist", page.name, target)
+				}
+				continue
+			}
+			resolved := path.Clean(path.Join("guides", target))
+			if _, ok := files[resolved]; !ok {
+				t.Errorf("%s links to %s, which is not in the docs tree", page.name, target)
+				continue
+			}
+			if anchor != "" && !strings.Contains(files[resolved], "{: #"+anchor+" }") {
+				t.Errorf("%s links to %s#%s, which does not exist", page.name, target, anchor)
+			}
+		}
+	}
+}
+
 // A reference generated twice from one spec must be byte-identical, or the
 // docs build would show a diff that no author made.
 func TestReferenceIsDeterministic(t *testing.T) {

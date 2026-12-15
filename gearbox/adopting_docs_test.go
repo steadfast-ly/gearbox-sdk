@@ -30,6 +30,8 @@ var goDocPages = []struct {
 	{"../docs/guides/environments.md", 1},
 	{"../docs/guides/kubernetes.md", 1},
 	{"../docs/guides/static-keys.md", 1},
+	{"../skills/gearbox/SKILL.md", 1},
+	{"../docs/guides/agents.md", 0},
 }
 
 func TestGoDocSnippetsCompile(t *testing.T) {

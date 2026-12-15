@@ -32,6 +32,11 @@ markdown_extensions:
   - admonition
   - attr_list
   - pymdownx.superfences
+  # The agent skill page embeds skills/gearbox/SKILL.md (outside docs/), so
+  # the site always shows the shipped file; a missing path fails the build.
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
   - pymdownx.highlight:
       anchor_linenums: true
   - tables
@@ -78,6 +83,8 @@ nav:
       - Other languages (HTTP): guides/http.md
       - Go client: guides/go.md
       - Python client: guides/python.md
+      - For coding agents: guides/agents.md
+      - Agent skill file: guides/agent-skill.md
       - Troubleshooting: guides/troubleshooting.md
   - Operators:
       - Admitting callers: operators/admitting-callers.md

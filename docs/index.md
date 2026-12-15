@@ -33,17 +33,19 @@ is rendered from that contract when the site is built.
 ## Start here
 
 1. [Quickstart](guides/quickstart.md) — make your first Call in Go or Python.
-2. [Environments](guides/environments.md) — one Instance per environment and
+2. [For coding agents](guides/agents.md) — point an agent at the docs and the
+   shipped skill file.
+3. [Environments](guides/environments.md) — one Instance per environment and
    how previews are admitted.
-3. [Kubernetes](guides/kubernetes.md) — call from a pod with a projected
+4. [Kubernetes](guides/kubernetes.md) — call from a pod with a projected
    ServiceAccount token and the Instance CA.
-4. [Getting admitted](guides/getting-admitted.md) — request access to an
+5. [Getting admitted](guides/getting-admitted.md) — request access to an
    Instance and learn what comes back.
-5. [Static keys](guides/static-keys.md) — authenticate from outside the
+6. [Static keys](guides/static-keys.md) — authenticate from outside the
    cluster.
-6. [Other languages (HTTP)](guides/http.md) — the raw flow in curl and
+7. [Other languages (HTTP)](guides/http.md) — the raw flow in curl and
    TypeScript.
-7. [Troubleshooting](guides/troubleshooting.md) — diagnose connection, auth
+8. [Troubleshooting](guides/troubleshooting.md) — diagnose connection, auth
    and Call failures.
 
 ## The contract is the source

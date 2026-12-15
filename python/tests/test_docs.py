@@ -254,11 +254,11 @@ class _InterceptHttpx:
         return httpx.AsyncClient(*args, **kwargs)
 
 
-def run_guide(guide: Path) -> _InterceptHttpx:
+def run_guide(guide: Path, *, min_blocks: int = 1) -> _InterceptHttpx:
     """Execute every Python block of a guide, in order, against the mock API."""
     markdown = guide.read_text(encoding="utf-8")
     blocks = re.findall(r"```python\n(.*?)```", markdown, re.S)
-    assert blocks, f"{guide.name} has no executable snippets"
+    assert len(blocks) >= min_blocks, f"{guide.name} has no executable snippets"
 
     sync_client = make_client(handler)
     async_client = make_async_client(handler)
@@ -298,11 +298,18 @@ def test_adopting_guide_snippets_run() -> None:
 
 
 @pytest.mark.parametrize(
-    "guide",
-    ["quickstart.md", "environments.md", "static-keys.md"],
+    ("page", "min_blocks"),
+    [
+        ("docs/guides/quickstart.md", 1),
+        ("docs/guides/environments.md", 1),
+        ("docs/guides/static-keys.md", 1),
+        ("docs/guides/agents.md", 0),
+        ("skills/gearbox/SKILL.md", 1),
+    ],
 )
 def test_integration_guide_snippets_run(
-    guide: str,
+    page: str,
+    min_blocks: int,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -311,13 +318,13 @@ def test_integration_guide_snippets_run(
     monkeypatch.setenv("GBX_URL", "https://gearbox.example.com")
     monkeypatch.setenv("GBX_API_KEY", "api-key")
     monkeypatch.setenv("GBX_TOKEN_FILE", str(token_file))
-    if guide == "environments.md":
+    if page.endswith("environments.md"):
         ca_file, _, _ = _generate_ca_and_leaf(tmp_path)
         monkeypatch.setenv("GBX_CA_FILE", str(ca_file))
     else:
         monkeypatch.delenv("GBX_CA_FILE", raising=False)
-    interceptor = run_guide(ROOT / "docs" / "guides" / guide)
-    if guide == "environments.md":
+    interceptor = run_guide(ROOT / page, min_blocks=min_blocks)
+    if page.endswith("environments.md"):
         assert len(interceptor.supplied) == 1
         assert isinstance(interceptor.supplied[0], httpx.HTTPTransport)
         assert len(interceptor.wrapped) == 1
