@@ -27,16 +27,31 @@ Problem types: https://steadfast-ly.github.io/gearbox-sdk/problems/
 - the **credential kind** — static API key (`GBX_API_KEY`) on ingress, or
   token file (`GBX_TOKEN_FILE`) in-cluster;
 - for in-cluster, the **token audience** and **CA bundle** (`GBX_CA_FILE`);
-- the **alias names** the Caller may call.
+- the **alias names** the Caller may call (`GBX_ALIAS` in the examples).
 
 Never invent a base URL, credential, audience or alias. Ask when one is missing.
 
+## Per environment
+
+Production, staging (or uat) and rc each have their own Instance; a preview
+calls the Instance of the environment it runs beside (normally staging)
+through its admission path. Read every value — base URL, credential, token
+audience, CA path, alias — from that deployment's configuration; never reuse
+production values in another environment and never fall back to a default.
+Only configuration changes between environments; the Call code stays the same.
+
+See https://steadfast-ly.github.io/gearbox-sdk/guides/environments/ and
+https://steadfast-ly.github.io/gearbox-sdk/guides/getting-admitted/ .
+
 ## Install
 
-No tagged release yet: install from the pinned commit in
+No tagged release yet: install the version given on the Installing page:
 https://steadfast-ly.github.io/gearbox-sdk/guides/installing/ .
 
 ## Minimal Call
+
+`GBX_ALIAS` is the alias name the human gave you; `GBX_IDEMPOTENCY_KEY` is a
+key persisted per logical operation.
 
 ### Go
 
@@ -61,14 +76,18 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	key := os.Getenv("GBX_IDEMPOTENCY_KEY")
+	if key == "" {
+		log.Fatal("GBX_IDEMPOTENCY_KEY must be set per logical operation")
+	}
 	text := "Reply with one short sentence."
 	result, err := client.Run(context.Background(), &gearbox.CallRequest{
-		Model: gearbox.Alias("chat"),
+		Model: gearbox.Alias(os.Getenv("GBX_ALIAS")),
 		Messages: []gearbox.Message{{
 			Role:    gearbox.MessageRoleUser,
 			Content: []gearbox.ContentBlock{{Type: gearbox.ContentBlockTypeText, Text: &text}},
 		}},
-	})
+	}, gearbox.WithIdempotencyKey(key))
 	if err != nil {
 		var problem *gearbox.Error
 		if errors.As(err, &problem) {
@@ -78,9 +97,16 @@ func main() {
 		}
 		os.Exit(1)
 	}
+	fmt.Printf("charge: %d micro-USD\n", result.Call.Charge)
 	if result.Call.State != gearbox.CallStateSucceeded {
 		if result.Call.Error != nil {
-			fmt.Fprintf(os.Stderr, "%s: %s\n", result.Call.Error.Type, result.Call.Error.Title)
+			code := result.Call.Error.ProblemType()
+			switch code {
+			case "policy_denied":
+				fmt.Fprintln(os.Stderr, "policy_denied: check the alias and policy")
+			default:
+				fmt.Fprintf(os.Stderr, "%s: %s\n", code, result.Call.Error.Title)
+			}
 		} else {
 			fmt.Fprintf(os.Stderr, "call ended %s\n", result.Call.State)
 		}
@@ -93,7 +119,6 @@ func main() {
 			}
 		}
 	}
-	fmt.Printf("charge: %d micro-USD\n", result.Call.Charge)
 }
 ```
 
@@ -107,7 +132,7 @@ from gearbox import CallRequest, ContentBlock, Message
 
 with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as client:
     request = CallRequest(
-        model={"alias": "chat"},
+        model={"alias": os.environ["GBX_ALIAS"]},
         messages=[
             Message(
                 role="user",
@@ -116,17 +141,24 @@ with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as c
         ],
     )
     try:
-        result = client.run(request)
+        result = client.run(request, idempotency_key=os.environ["GBX_IDEMPOTENCY_KEY"])
     except gearbox.GearboxError as error:
         print(f"{error.problem_type} ({error.status}): {error.detail}")
         raise SystemExit(1) from error
+    print(f"charge: {result.call.charge} micro-USD")
     if result.call.state != "succeeded":
-        print(f"call ended {result.call.state}: {result.call.error}")
+        if result.call.error is not None:
+            code = result.call.error.type.rsplit("/", 1)[-1]
+            if code == "policy_denied":
+                print("policy_denied: check the alias and policy")
+            else:
+                print(f"{code}: {result.call.error.title}")
+        else:
+            print(f"call ended {result.call.state}")
         raise SystemExit(1)
     for block in result.call.content or []:
         if block.type == "text" and block.text is not None:
             print(block.text)
-    print(f"charge: {result.call.charge} micro-USD")
 ```
 
 In-cluster, use the token file and trust the CA bundle:
@@ -134,19 +166,29 @@ https://steadfast-ly.github.io/gearbox-sdk/guides/kubernetes/
 
 ## Rules that prevent expensive mistakes
 
-- **One idempotency key per new Call.** When resending after a transient error
-  (network failure, retryable `5xx` or `429`), send the **same** key and body;
-  a new key can start a second charged Call. The clients generate and reuse a
-  key across transport retries; persist your own key before sending when the
-  work must survive a restart.
-- **Never resend a failed sync wait's `503`.** A `503 unavailable` from a sync
-  wait carries `call_id` (and `Location`): poll or cancel that Call instead.
+- **One idempotency key per new Call.** Supply a key persisted for the logical
+  operation — `GBX_IDEMPOTENCY_KEY` in the examples — and send the **same** key
+  and body when resending after a transient error; a new key can start a second
+  charged Call. In Go: `client.Run(ctx, req, gearbox.WithIdempotencyKey(key))`;
+  in Python: `client.run(request, idempotency_key=key)`.
+- **Failed sync wait `503`.** A sync wait that fails before reading the Call
+  answers `503 unavailable` with `call_id` and `Location`. `Run`/`run` already
+  poll that accepted Call for you. A caller using `CreateCall`/`create_call`
+  directly reads `Error.CallID` (Go) or `error.call_id` (Python) and polls with
+  `WaitCall`/`wait_call` or cancels with `CancelCall`/`cancel_call`; never
+  resend that `503`.
 - **A `failed` Call is terminal.** It answers `200` with `error`; read its
-  `charge` first. Replaying its key returns the same failure, never a rerun;
-  run new work only with a new key.
+  `charge` first. Replaying its key returns the same failure, or
+  `result_expired` after the Replay window; never a rerun. Run new work only
+  with a new key.
 - **`429 budget_exceeded` waits for the cap.** Do not retry it like another
-  `429`: wait for `Retry-After` (the next UTC midnight) or ask for the cap to
-  be raised.
+  `429`: stop and report; never block until midnight inside a request path.
+  Wait for `Retry-After` outside the request path, or ask for the cap to be
+  raised.
+- **Transient retries.** The clients retry transient `5xx` and `429`
+  automatically with the same key, EXCEPT `429 budget_exceeded` and a `503`
+  that names an accepted Call (`Run`/`run` poll that Call instead). A `4xx`
+  other than `429` will not change by repeating the request.
 
 See https://steadfast-ly.github.io/gearbox-sdk/concepts/idempotency/ ,
 https://steadfast-ly.github.io/gearbox-sdk/concepts/delivery/ and
@@ -156,11 +198,13 @@ https://steadfast-ly.github.io/gearbox-sdk/concepts/costs/ .
 
 HTTP errors are `application/problem+json`; a `failed` Call carries the same
 problem in `error`. `type` is a stable URI such as
-`https://steadfast-ly.github.io/gearbox-sdk/problems/<code>`. Read the page at
-that URI for what to do; do not branch on `title`, `detail` or the whole URI.
-Start from the index: https://steadfast-ly.github.io/gearbox-sdk/problems/ .
+`https://steadfast-ly.github.io/gearbox-sdk/problems/<code>`. Branch on the
+problem code — `ProblemType()` in Go, `problem_type` in Python, or the last
+path segment of `type` over HTTP — never on `title`, `detail` or the whole URI.
+The page at the `type` URI is for reading while writing the code, not for
+fetching at runtime; rerunning a `failed` Call is a decision for the code's
+page or the human, never an automatic loop. Start from the index:
+https://steadfast-ly.github.io/gearbox-sdk/problems/ .
 
 - On `401 unauthenticated` or `403 forbidden`, ask the human to check the
   credential, admission and scopes.
-- Do not repeat a `4xx` other than `429` unchanged; the clients already retry
-  `429` (except `budget_exceeded`) and `5xx`.

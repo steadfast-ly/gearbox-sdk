@@ -57,6 +57,22 @@ The pydantic-ai extra from a release is:
 pip install 'steadfast-gearbox[pydantic-ai]'
 ```
 
+## Agent skill
+
+No tagged release yet. Pin the skill file to the commit you installed — the
+commit SHA from `git ls-remote https://github.com/steadfast-ly/gearbox-sdk refs/heads/main`
+while pre-release, or a release tag once one exists — replacing `<commit>`:
+
+```sh
+mkdir -p .claude/skills/gearbox
+curl -fsSL \
+  "https://raw.githubusercontent.com/steadfast-ly/gearbox-sdk/<commit>/skills/gearbox/SKILL.md" \
+  -o .claude/skills/gearbox/SKILL.md
+```
+
+See [For coding agents](agents.md) for project-level Claude Code, OpenCode and
+Codex-style installs.
+
 ## Checking the contract version
 
 `api.APIVersion()` (Go) reports the `info.version` of the contract the client

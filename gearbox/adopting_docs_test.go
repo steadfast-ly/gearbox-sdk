@@ -1,12 +1,16 @@
 package gearbox_test
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,7 +75,60 @@ func compileSnippet(t *testing.T, n int, source string) {
 	}
 }
 
-func compileWholeFile(t *testing.T, n int, source string) {
+func TestSkillGoSnippetReportsFailedCall(t *testing.T) {
+	data, err := os.ReadFile("../skills/gearbox/SKILL.md")
+	if err != nil {
+		t.Fatalf("read SKILL.md: %v", err)
+	}
+	var source string
+	for _, block := range goSnippet.FindAllStringSubmatch(string(data), -1) {
+		if strings.HasPrefix(strings.TrimSpace(block[1]), "package ") {
+			source = block[1]
+			break
+		}
+	}
+	if source == "" {
+		t.Fatal("SKILL.md has no whole-file Go snippet")
+	}
+	binary := compileWholeFile(t, 1, source)
+
+	const failedBody = `{"id":"11111111-1111-4111-8111-111111111111","state":"failed","charge":7,"ambiguous":false,"flags":[],"resolved":{"chain":[],"catalog_revision":"r1","price_revision":"p1"},"attempts":[],"error":{"type":"https://steadfast-ly.github.io/gearbox-sdk/problems/policy_denied","title":"Policy denied","status":403}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/calls" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(failedBody))
+	}))
+	defer server.Close()
+
+	cmd := exec.Command(binary)
+	cmd.Env = append(
+		os.Environ(),
+		"GBX_URL="+server.URL,
+		"GBX_API_KEY=api-key",
+		"GBX_ALIAS=chat",
+		"GBX_IDEMPOTENCY_KEY=idempotency-key",
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("snippet exited %v, want exit 1\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "charge: 7 micro-USD") {
+		t.Errorf("stdout missing charge:\n%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "policy_denied: check the alias and policy") {
+		t.Errorf("stderr missing policy_denied line:\n%s", stderr.String())
+	}
+}
+
+func compileWholeFile(t *testing.T, n int, source string) string {
 	t.Helper()
 	root, err := filepath.Abs("..")
 	if err != nil {
@@ -92,13 +149,15 @@ func compileWholeFile(t *testing.T, n int, source string) {
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(source), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("go", "build", "./...")
+	binary := filepath.Join(dir, "snippet")
+	cmd := exec.Command("go", "build", "-o", binary, ".")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOFLAGS=-mod=mod")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Go whole-file snippet %d does not build: %v\n%s\n%s", n, err, out, source)
 	}
+	return binary
 }
 
 func snippetSource(block string) string {

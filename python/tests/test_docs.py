@@ -34,6 +34,7 @@ from .conftest import (
     CALL_ID,
     PROBLEM_BASE,
     ROOT,
+    Handler,
     call_payload,
     make_async_client,
     make_client,
@@ -240,8 +241,9 @@ class _WrappedMockAsyncTransport(httpx.AsyncBaseTransport):
 class _InterceptHttpx:
     """Route gearbox.client through the mock while preserving a supplied transport."""
 
-    def __init__(self, real: object) -> None:
+    def __init__(self, real: object, request_handler: Handler = handler) -> None:
         self._real = real
+        self._request_handler = request_handler
         self.supplied: list[httpx.BaseTransport] = []
         self.wrapped: list[_WrappedMockTransport] = []
         self.supplied_async: list[httpx.AsyncBaseTransport] = []
@@ -258,7 +260,7 @@ class _InterceptHttpx:
         kwargs.setdefault("follow_redirects", False)
         transport = kwargs.get("transport")
         if transport is None:
-            kwargs["transport"] = httpx.MockTransport(handler)
+            kwargs["transport"] = httpx.MockTransport(self._request_handler)
         else:
             assert isinstance(transport, httpx.BaseTransport)
             self.supplied.append(transport)
@@ -271,7 +273,7 @@ class _InterceptHttpx:
         kwargs.setdefault("follow_redirects", False)
         transport = kwargs.get("transport")
         if transport is None:
-            kwargs["transport"] = httpx.MockTransport(handler)
+            kwargs["transport"] = httpx.MockTransport(self._request_handler)
         else:
             assert isinstance(transport, httpx.AsyncBaseTransport)
             self.supplied_async.append(transport)
@@ -281,15 +283,20 @@ class _InterceptHttpx:
         return httpx.AsyncClient(*args, **kwargs)
 
 
-def run_guide(guide: Path, *, min_blocks: int = 1) -> _InterceptHttpx:
+def run_guide(
+    guide: Path,
+    *,
+    min_blocks: int = 1,
+    request_handler: Handler = handler,
+) -> _InterceptHttpx:
     """Execute every Python block of a guide, in order, against the mock API."""
     markdown = guide.read_text(encoding="utf-8")
     blocks = re.findall(r"```python\n(.*?)```", markdown, re.S)
     assert len(blocks) >= min_blocks, f"{guide.name} has no executable snippets"
 
-    sync_client = make_client(handler)
-    async_client = make_async_client(handler)
-    interceptor = _InterceptHttpx(httpx)
+    sync_client = make_client(request_handler)
+    async_client = make_async_client(request_handler)
+    interceptor = _InterceptHttpx(httpx, request_handler)
     namespace: dict[str, object] = {
         "gearbox": gearbox,
         "asyncio": asyncio,
@@ -343,10 +350,47 @@ def test_integration_guide_snippets_run(
     token_file.write_text("projected-token", encoding="utf-8")
     monkeypatch.setenv("GBX_URL", "https://gearbox.example.com")
     monkeypatch.setenv("GBX_API_KEY", "api-key")
+    monkeypatch.setenv("GBX_ALIAS", "chat")
+    monkeypatch.setenv("GBX_IDEMPOTENCY_KEY", "idempotency-key")
     monkeypatch.setenv("GBX_TOKEN_FILE", str(token_file))
     monkeypatch.delenv("GBX_CA_FILE", raising=False)
     interceptor = run_guide(ROOT / page, min_blocks=min_blocks)
     assert interceptor.supplied == []
+
+
+def test_skill_python_snippet_reports_failed_call(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def failed_handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/v1/calls"
+        return httpx.Response(
+            200,
+            json=call_payload(
+                "failed",
+                charge=7,
+                error={
+                    "type": f"{PROBLEM_BASE}/policy_denied",
+                    "title": "Policy denied",
+                    "status": 403,
+                },
+            ),
+        )
+
+    monkeypatch.setenv("GBX_URL", "https://gearbox.example.com")
+    monkeypatch.setenv("GBX_API_KEY", "api-key")
+    monkeypatch.setenv("GBX_ALIAS", "chat")
+    monkeypatch.setenv("GBX_IDEMPOTENCY_KEY", "idempotency-key")
+    with pytest.raises(SystemExit) as exited:
+        run_guide(
+            ROOT / "skills" / "gearbox" / "SKILL.md",
+            request_handler=failed_handler,
+        )
+    assert exited.value.code == 1
+    output = capsys.readouterr().out
+    assert "charge: 7 micro-USD" in output
+    assert "policy_denied: check the alias and policy" in output
 
 
 def test_environments_guide_python_uses_ca(
