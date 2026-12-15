@@ -21,6 +21,9 @@ func main() {
 	out := flag.String("out", "docs/reference/api", "directory for the generated pages")
 	problems := flag.String("problems", "tools/docsgen/problems.yaml", "problem-type registry to render")
 	problemsOut := flag.String("problems-out", "docs/problems", "directory for the generated problem pages")
+	skill := flag.String("skill", "skills/gearbox/SKILL.md", "skill file to publish with the site")
+	skillOut := flag.String("skill-out", "docs/skill", "directory for the published skill")
+	openapiOut := flag.String("openapi-out", "docs/openapi.yaml", "path for the published OpenAPI document")
 	flag.Parse()
 
 	doc, err := load(*spec)
@@ -37,5 +40,8 @@ func main() {
 	if err := generateProblems(entries, *problemsOut); err != nil {
 		log.Fatalf("docsgen: %v", err)
 	}
-	fmt.Fprintf(os.Stderr, "docsgen: wrote the API reference to %s and the problem types to %s\n", *out, *problemsOut)
+	if err := publishPinned(*skill, *skillOut, *spec, *openapiOut); err != nil {
+		log.Fatalf("docsgen: %v", err)
+	}
+	fmt.Fprintf(os.Stderr, "docsgen: wrote the API reference to %s, the problem types to %s, the skill to %s and the OpenAPI document to %s\n", *out, *problemsOut, *skillOut, *openapiOut)
 }

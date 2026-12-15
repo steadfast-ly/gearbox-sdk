@@ -1,0 +1,89 @@
+# For coding agents
+
+Point a coding agent at the docs site and the shipped skill file:
+
+- docs site: https://steadfast-ly.github.io/gearbox-sdk/
+- skill file: https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md
+  ([Agent skill file](agent-skill.md), shipped at `skills/gearbox/SKILL.md` in
+  the repository);
+- OpenAPI document: https://steadfast-ly.github.io/gearbox-sdk/openapi.yaml
+
+## Copy-paste `AGENTS.md` / `CLAUDE.md` block
+
+Add this to the repository or project the agent works in:
+
+```markdown
+## Gearbox
+
+Gearbox is an LLM gateway with a native `/v1` API; there is no streaming and
+no OpenAI- or Anthropic-compatible endpoint.
+
+- Docs: https://steadfast-ly.github.io/gearbox-sdk/
+- Skill: https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md
+- OpenAPI: https://steadfast-ly.github.io/gearbox-sdk/openapi.yaml
+- Problem types: https://steadfast-ly.github.io/gearbox-sdk/problems/
+
+Rules that are not negotiable:
+
+1. The SDK generates an idempotency key when none is given. Work that can be
+   retried or re-run (Jobs, queue consumers, agent retries) MUST pass a stable
+   key derived from the unit of work, and send the same key and body when
+   resending after a transient error. `Run`/`run` poll a failed sync wait's
+   `503`; direct `CreateCall`/`create_call` callers read its `call_id` and poll
+   or cancel. A `failed` Call is terminal: read `charge`, then a new key only
+   for new work.
+2. Never invent a base URL, credential, token audience, CA path or alias name,
+   or reuse production values elsewhere: read every value per environment from
+   configuration and ask the human when one is missing.
+3. Branch on the problem code, not the whole `type` URI, `title` or `detail`;
+   read the page at the `type` URI while writing the code, not at runtime.
+   `429 budget_exceeded`: stop and report; never block until midnight inside a
+   request path.
+```
+
+## Install the skill
+
+Review the skill file before installing. Prefer a project-level install so the
+skill is versioned with the code. The site serves the skill and OpenAPI
+document from the same pinned SDK as these docs. No tagged release exists yet:
+these URLs track the pinned pre-release SDK. After the first release, pin to
+the release tag instead of `main`. See [Installing](installing.md) for the
+same rule.
+
+### Claude Code
+
+Project-level:
+
+```bash
+mkdir -p .claude/skills/gearbox
+curl -fsSL \
+  "https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md" \
+  -o .claude/skills/gearbox/SKILL.md
+```
+
+User-level:
+
+```bash
+mkdir -p ~/.claude/skills/gearbox
+curl -fsSL \
+  "https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md" \
+  -o ~/.claude/skills/gearbox/SKILL.md
+```
+
+### OpenCode
+
+Project-level:
+
+```bash
+mkdir -p .opencode/skills/gearbox
+curl -fsSL \
+  "https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md" \
+  -o .opencode/skills/gearbox/SKILL.md
+```
+
+### Codex-style agents
+
+Codex-style harnesses read `AGENTS.md` (or the project's system prompt). Add
+the copy-paste block above to `AGENTS.md`, or include the contents of the
+installed `SKILL.md` in the harness's context file. After the first release,
+pin any fetched copy to the release tag, not `main`.

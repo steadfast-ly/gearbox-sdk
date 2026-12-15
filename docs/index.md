@@ -32,11 +32,23 @@ is rendered from that contract when the site is built.
 
 ## Start here
 
-1. [Install](guides/installing.md) a client.
-2. [Calls and their states](concepts/calls.md) — the one object the API is
-   about.
-3. [Sync and async](concepts/delivery.md) — choose how you wait for an answer.
-4. [Idempotency and replay](concepts/idempotency.md) — make a retry safe.
+1. [Quickstart](guides/quickstart.md) — make your first Call in Go or Python.
+2. [For coding agents](guides/agents.md) — point an agent at the docs and the
+   shipped skill file.
+3. [Environments](guides/environments.md) — one Instance per environment and
+   how previews are admitted.
+4. [Kubernetes](guides/kubernetes.md) — call from a pod with a projected
+   ServiceAccount token and the Instance CA.
+5. [Trusting a private CA](guides/private-ca.md) — configure Go, Python,
+   Node/TypeScript and curl for a private certificate.
+6. [Getting admitted](guides/getting-admitted.md) — request access to an
+   Instance and learn what comes back.
+7. [Static keys](guides/static-keys.md) — authenticate from outside the
+   cluster.
+8. [Other languages (HTTP)](guides/http.md) — the raw flow in curl and
+   TypeScript.
+9. [Troubleshooting](guides/troubleshooting.md) — diagnose connection, auth
+   and Call failures.
 
 ## The contract is the source
 
@@ -50,12 +62,5 @@ and [versioning](concepts/versioning.md).
 
 ## Install
 
-Releases are tagged `vX.Y.Z`; pin a tag.
-
-```sh
-go get github.com/steadfast-ly/gearbox-sdk@vX.Y.Z
-```
-
-```sh
-pip install steadfast-gearbox
-```
+See [Installing](guides/installing.md) for the pinned-commit commands and the
+release commands that apply from the first release.

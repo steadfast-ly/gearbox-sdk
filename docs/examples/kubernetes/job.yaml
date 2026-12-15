@@ -1,0 +1,53 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: gearbox-example
+  namespace: <your-namespace>
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: gearbox-example
+    spec:
+      restartPolicy: Never
+      serviceAccountName: <your-service-account>
+      containers:
+        - name: gearbox-example
+          image: "<your-image>"
+          env:
+            - name: GBX_URL
+              value: "https://<gearbox-service>:<port>"
+            - name: GBX_ALIAS
+              value: "<alias>"
+            - name: GBX_TOKEN_FILE
+              value: /var/run/secrets/gearbox/token/token
+            - name: GBX_CA_FILE
+              value: /etc/gearbox/ca/ca.crt
+            # A Job can start a replacement pod even with backoffLimit 0; the
+            # persisted key makes a replacement or manual rerun replay the same
+            # Call instead of creating a second one.
+            - name: GBX_IDEMPOTENCY_KEY
+              value: "<unit-of-work-key>"
+          volumeMounts:
+            - name: gearbox-token
+              mountPath: /var/run/secrets/gearbox/token
+              readOnly: true
+            - name: gearbox-ca
+              mountPath: /etc/gearbox/ca
+              readOnly: true
+      volumes:
+        - name: gearbox-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: "gearbox.<instance>"
+                  expirationSeconds: 3600
+                  path: token
+        - name: gearbox-ca
+          secret:
+            secretName: <ca-secret>
+            defaultMode: 0444
+            items:
+              - key: ca.crt
+                path: ca.crt

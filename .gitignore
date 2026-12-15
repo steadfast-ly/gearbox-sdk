@@ -1,6 +1,8 @@
 /site/
 /docs/reference/api/
 /docs/problems/
+/docs/skill/
+/docs/openapi.yaml
 /dist/
 /python/dist/
 __pycache__/
