@@ -129,6 +129,7 @@ def _generate_ca_and_leaf(directory: Path) -> tuple[Path, Path, Path]:
     now = datetime.now(UTC)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Gearbox test CA")])
+    ca_ski = x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
     ca_cert = (
         x509.CertificateBuilder()
         .subject_name(ca_name)
@@ -138,6 +139,7 @@ def _generate_ca_and_leaf(directory: Path) -> tuple[Path, Path, Path]:
         .not_valid_before(now - timedelta(minutes=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(ca_ski, critical=False)
         .add_extension(
             x509.KeyUsage(
                 digital_signature=True,
@@ -156,6 +158,7 @@ def _generate_ca_and_leaf(directory: Path) -> tuple[Path, Path, Path]:
     )
     leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    leaf_ski = x509.SubjectKeyIdentifier.from_public_key(leaf_key.public_key())
     leaf_cert = (
         x509.CertificateBuilder()
         .subject_name(leaf_name)
@@ -165,6 +168,11 @@ def _generate_ca_and_leaf(directory: Path) -> tuple[Path, Path, Path]:
         .not_valid_before(now - timedelta(minutes=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski),
+            critical=False,
+        )
+        .add_extension(leaf_ski, critical=False)
         .add_extension(
             x509.SubjectAlternativeName(
                 [x509.DNSName("localhost"), x509.IPAddress(IPv4Address("127.0.0.1"))]
@@ -214,26 +222,28 @@ class _TLSServer:
 
 
 class _WrappedMockTransport(httpx.BaseTransport):
-    def __init__(self, inner: httpx.BaseTransport) -> None:
+    def __init__(self, inner: httpx.BaseTransport, request_handler: Handler = handler) -> None:
         self.inner = inner
+        self._request_handler = request_handler
         self.requests = 0
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         self.requests += 1
-        return handler(request)
+        return self._request_handler(request)
 
     def close(self) -> None:
         self.inner.close()
 
 
 class _WrappedMockAsyncTransport(httpx.AsyncBaseTransport):
-    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+    def __init__(self, inner: httpx.AsyncBaseTransport, request_handler: Handler = handler) -> None:
         self.inner = inner
+        self._request_handler = request_handler
         self.requests = 0
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests += 1
-        return handler(request)
+        return self._request_handler(request)
 
     async def aclose(self) -> None:
         await self.inner.aclose()
@@ -265,7 +275,7 @@ class _InterceptHttpx:
         else:
             assert isinstance(transport, httpx.BaseTransport)
             self.supplied.append(transport)
-            wrapped = _WrappedMockTransport(transport)
+            wrapped = _WrappedMockTransport(transport, self._request_handler)
             self.wrapped.append(wrapped)
             kwargs["transport"] = wrapped
         return httpx.Client(*args, **kwargs)
@@ -278,7 +288,7 @@ class _InterceptHttpx:
         else:
             assert isinstance(transport, httpx.AsyncBaseTransport)
             self.supplied_async.append(transport)
-            wrapped = _WrappedMockAsyncTransport(transport)
+            wrapped = _WrappedMockAsyncTransport(transport, self._request_handler)
             self.wrapped_async.append(wrapped)
             kwargs["transport"] = wrapped
         return httpx.AsyncClient(*args, **kwargs)
@@ -335,10 +345,8 @@ def test_adopting_guide_snippets_run() -> None:
 @pytest.mark.parametrize(
     ("page", "min_blocks"),
     [
-        ("docs/guides/quickstart.md", 1),
         ("docs/guides/static-keys.md", 1),
         ("docs/guides/agents.md", 0),
-        ("skills/gearbox/SKILL.md", 1),
     ],
 )
 def test_integration_guide_snippets_run(
@@ -357,6 +365,61 @@ def test_integration_guide_snippets_run(
     monkeypatch.delenv("GBX_CA_FILE", raising=False)
     interceptor = run_guide(ROOT / page, min_blocks=min_blocks)
     assert interceptor.supplied == []
+
+
+def test_quickstart_guide_snippets_use_ca(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    ca_file, _, _ = _generate_ca_and_leaf(tmp_path)
+    monkeypatch.setenv("GBX_URL", "https://gearbox.example.com")
+    monkeypatch.setenv("GBX_API_KEY", "api-key")
+    monkeypatch.setenv("GBX_ALIAS", "chat")
+    monkeypatch.setenv("GBX_CA_FILE", str(ca_file))
+    interceptor = run_guide(ROOT / "docs" / "guides" / "quickstart.md")
+    assert len(interceptor.supplied) == 1
+    assert isinstance(interceptor.supplied[0], httpx.HTTPTransport)
+    assert len(interceptor.wrapped) == 1
+    assert interceptor.wrapped[0].requests == 1
+
+
+@pytest.mark.parametrize("with_ca", [False, True])
+@pytest.mark.parametrize("with_key", [False, True])
+def test_skill_guide_snippets_run_with_and_without_ca_and_key(
+    with_ca: bool,
+    with_key: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    keys: list[str] = []
+
+    def recording_handler(request: httpx.Request) -> httpx.Response:
+        keys.append(request.headers.get("Idempotency-Key", ""))
+        return handler(request)
+
+    monkeypatch.setenv("GBX_URL", "https://gearbox.example.com")
+    monkeypatch.setenv("GBX_API_KEY", "api-key")
+    monkeypatch.setenv("GBX_ALIAS", "chat")
+    if with_ca:
+        ca_file, _, _ = _generate_ca_and_leaf(tmp_path)
+        monkeypatch.setenv("GBX_CA_FILE", str(ca_file))
+    else:
+        monkeypatch.delenv("GBX_CA_FILE", raising=False)
+    if with_key:
+        monkeypatch.setenv("GBX_IDEMPOTENCY_KEY", "idempotency-key")
+    else:
+        monkeypatch.delenv("GBX_IDEMPOTENCY_KEY", raising=False)
+    interceptor = run_guide(
+        ROOT / "skills" / "gearbox" / "SKILL.md",
+        request_handler=recording_handler,
+    )
+    assert len(interceptor.supplied) == 1
+    assert isinstance(interceptor.supplied[0], httpx.HTTPTransport)
+    assert len(keys) == 1
+    if with_key:
+        assert keys[0] == "idempotency-key"
+    else:
+        assert keys[0] != ""
 
 
 def test_skill_python_snippet_reports_failed_call(

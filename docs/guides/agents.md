@@ -25,10 +25,13 @@ no OpenAI- or Anthropic-compatible endpoint.
 
 Rules that are not negotiable:
 
-1. Use one idempotency key per new Call, and the same key when resending after
-   a transient error. `Run`/`run` poll a failed sync wait's `503`; direct
-   `CreateCall`/`create_call` callers read its `call_id` and poll or cancel.
-   A `failed` Call is terminal: read `charge`, then a new key only for new work.
+1. The SDK generates an idempotency key when none is given. Work that can be
+   retried or re-run (Jobs, queue consumers, agent retries) MUST pass a stable
+   key derived from the unit of work, and send the same key and body when
+   resending after a transient error. `Run`/`run` poll a failed sync wait's
+   `503`; direct `CreateCall`/`create_call` callers read its `call_id` and poll
+   or cancel. A `failed` Call is terminal: read `charge`, then a new key only
+   for new work.
 2. Never invent a base URL, credential, token audience, CA path or alias name,
    or reuse production values elsewhere: read every value per environment from
    configuration and ask the human when one is missing.

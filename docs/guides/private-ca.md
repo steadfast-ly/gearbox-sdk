@@ -18,7 +18,10 @@ caPEM, err := os.ReadFile(os.Getenv("GBX_CA_FILE"))
 if err != nil {
 	log.Fatal(err)
 }
-roots := x509.NewCertPool()
+roots, err := x509.SystemCertPool()
+if err != nil {
+	log.Fatal(err)
+}
 if !roots.AppendCertsFromPEM(caPEM) {
 	log.Fatal("GBX_CA_FILE contains no certificate")
 }
@@ -37,10 +40,10 @@ fmt.Println(client)
 
 `WithTransport` takes a `http.RoundTripper`; clone `http.DefaultTransport` so
 the proxy settings, dialer, timeouts, HTTP/2 support and connection pool
-survive, and replace only the TLS root pool. The pool trusts only the mounted
-private CA. This is also the static-key plus private-CA combination: present
-`GBX_API_KEY` as the bearer credential on a privately fronted ingress while
-trusting the bundle.
+survive, and replace only the TLS root pool. The pool adds the mounted private
+CA to the system roots. This is also the static-key plus private-CA
+combination: present `GBX_API_KEY` as the bearer credential on a privately
+fronted ingress while trusting the bundle.
 
 ## Python
 

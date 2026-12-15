@@ -6,13 +6,22 @@ release.
 
 ## Go
 
+Write the code that imports the SDK first:
+
+```go
+import "github.com/steadfast-ly/gearbox-sdk/gearbox"
+```
+
+Then fetch the pinned module and tidy its dependencies:
+
 ```sh
 go get github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713
 go mod tidy
 ```
 
-`go mod tidy` records the indirect dependencies' `go.sum` entries; a fresh
-module without it fails `go run` with a missing `go.sum` entry.
+The code must import the SDK before `go mod tidy`: with no such import, `go mod
+tidy` removes the requirement, and a later tidy resolves the import to the
+branch tip instead of the pin.
 
 The module is `github.com/steadfast-ly/gearbox-sdk`. The client is the
 `gearbox` package; `internal/gen` is generated from the vendored contract and

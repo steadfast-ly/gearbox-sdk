@@ -27,7 +27,10 @@ Problem types: https://steadfast-ly.github.io/gearbox-sdk/problems/
   ServiceAccount token;
 - the **credential kind** — static API key (`GBX_API_KEY`) on ingress, or
   token file (`GBX_TOKEN_FILE`) in-cluster;
-- for in-cluster, the **token audience** and **CA bundle** (`GBX_CA_FILE`);
+- the **token audience** for in-cluster;
+- the **CA bundle** (`GBX_CA_FILE`) whenever a listener is privately fronted:
+  always in-cluster, and ingress when the platform fronts it with a private
+  certificate;
 - the **alias names** the Caller may call (`GBX_ALIAS` in the examples).
 
 Never invent a base URL, credential, audience or alias. Ask when one is missing.
@@ -46,15 +49,31 @@ https://steadfast-ly.github.io/gearbox-sdk/guides/getting-admitted/ .
 
 ## Install
 
-No tagged release yet: install the version given on the Installing page:
-https://steadfast-ly.github.io/gearbox-sdk/guides/installing/ . The site serves
-this skill and the OpenAPI document from the same pinned SDK; after the first
-release, pin to the release tag instead of `main`.
+No tagged release yet: install from this pinned commit (release installs
+`@vX.Y.Z` and PyPI `steadfast-gearbox` apply from the first release). The site
+serves this skill and the OpenAPI document from the same pinned SDK; after the
+first release, pin to the release tag instead of `main`. See
+https://steadfast-ly.github.io/gearbox-sdk/guides/installing/ .
+
+Go — write code that imports the SDK first, then fetch the module and tidy:
+
+```sh
+go get github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713
+go mod tidy
+```
+
+Python:
+
+```sh
+pip install "steadfast-gearbox @ git+https://github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713#subdirectory=python"
+```
 
 ## Minimal Call
 
-`GBX_ALIAS` is the alias name the human gave you; `GBX_IDEMPOTENCY_KEY` is a
-key persisted per logical operation.
+`GBX_ALIAS` is the alias name the human gave you. `GBX_IDEMPOTENCY_KEY` is
+optional: when set it is the Call's idempotency key; when unset the SDK
+generates one. Work that can be retried or re-run — Jobs, queue consumers,
+agent retries — must pass a stable key derived from the unit of work.
 
 ### Go
 
@@ -63,9 +82,12 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 
 	"github.com/steadfast-ly/gearbox-sdk/gearbox"
@@ -76,13 +98,25 @@ func main() {
 	if alias == "" {
 		log.Fatal("GBX_ALIAS must be set")
 	}
-	key := os.Getenv("GBX_IDEMPOTENCY_KEY")
-	if key == "" {
-		log.Fatal("GBX_IDEMPOTENCY_KEY must be set per logical operation")
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if caFile := os.Getenv("GBX_CA_FILE"); caFile != "" {
+		caPEM, err := os.ReadFile(caFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if !roots.AppendCertsFromPEM(caPEM) {
+			log.Fatal("GBX_CA_FILE contains no certificate")
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
 	client, err := gearbox.New(
 		os.Getenv("GBX_URL"),
 		gearbox.StaticToken(os.Getenv("GBX_API_KEY")),
+		gearbox.WithTransport(transport),
 	)
 	if err != nil {
 		log.Fatal(err)
@@ -94,7 +128,7 @@ func main() {
 			Role:    gearbox.MessageRoleUser,
 			Content: []gearbox.ContentBlock{{Type: gearbox.ContentBlockTypeText, Text: &text}},
 		}},
-	}, gearbox.WithIdempotencyKey(key))
+	}, gearbox.WithIdempotencyKey(os.Getenv("GBX_IDEMPOTENCY_KEY")))
 	if err != nil {
 		var problem *gearbox.Error
 		if errors.As(err, &problem) {
@@ -133,6 +167,9 @@ func main() {
 
 ```python
 import os
+import ssl
+
+import httpx
 
 import gearbox
 from gearbox import CallRequest, ContentBlock, Message
@@ -140,10 +177,15 @@ from gearbox import CallRequest, ContentBlock, Message
 alias = os.environ.get("GBX_ALIAS", "").strip()
 if not alias:
     raise SystemExit("GBX_ALIAS must be set")
-idempotency_key = os.environ.get("GBX_IDEMPOTENCY_KEY", "").strip()
-if not idempotency_key:
-    raise SystemExit("GBX_IDEMPOTENCY_KEY must be set per logical operation")
-with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as client:
+verify: ssl.SSLContext | bool = True
+ca_file = os.environ.get("GBX_CA_FILE")
+if ca_file:
+    verify = ssl.create_default_context(cafile=ca_file)
+with gearbox.Client(
+    os.environ["GBX_URL"],
+    token=os.environ["GBX_API_KEY"],
+    transport=httpx.HTTPTransport(verify=verify),
+) as client:
     request = CallRequest(
         model={"alias": alias},
         messages=[
@@ -154,7 +196,7 @@ with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as c
         ],
     )
     try:
-        result = client.run(request, idempotency_key=idempotency_key)
+        result = client.run(request, idempotency_key=os.environ.get("GBX_IDEMPOTENCY_KEY"))
     except gearbox.GearboxError as error:
         print(f"{error.problem_type} ({error.status}): {error.detail}")
         raise SystemExit(1) from error
@@ -174,16 +216,21 @@ with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as c
             print(block.text)
 ```
 
-In-cluster, use the token file and trust the CA bundle:
-https://steadfast-ly.github.io/gearbox-sdk/guides/kubernetes/
+In-cluster, use the token file and trust the CA bundle; a privately fronted
+ingress also needs the CA bundle with a static key. See
+https://steadfast-ly.github.io/gearbox-sdk/guides/kubernetes/ and
+https://steadfast-ly.github.io/gearbox-sdk/guides/private-ca/ .
 
 ## Rules that prevent expensive mistakes
 
-- **One idempotency key per new Call.** Supply a key persisted for the logical
-  operation — `GBX_IDEMPOTENCY_KEY` in the examples — and send the **same** key
-  and body when resending after a transient error; a new key can start a second
-  charged Call. In Go: `client.Run(ctx, req, gearbox.WithIdempotencyKey(key))`;
-  in Python: `client.run(request, idempotency_key=key)`.
+- **One idempotency key per new Call.** The SDK generates a key when none is
+  given; the snippets pass `GBX_IDEMPOTENCY_KEY` when it is set and otherwise
+  let the SDK generate one. Work that can be retried or re-run — Jobs, queue
+  consumers, agent retries — MUST pass a stable key derived from the unit of
+  work (`client.Run(ctx, req, gearbox.WithIdempotencyKey(key))` in Go;
+  `client.run(request, idempotency_key=key)` in Python), and send the **same**
+  key and body when resending after a transient error; a new key can start a
+  second charged Call.
 - **Failed sync wait `503`.** A sync wait that fails before reading the Call
   answers `503 unavailable` with `call_id` and `Location`. `Run`/`run` already
   poll that accepted Call for you. A caller using `CreateCall`/`create_call`

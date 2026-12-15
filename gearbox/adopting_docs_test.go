@@ -2,6 +2,7 @@ package gearbox_test
 
 import (
 	"bytes"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -127,6 +129,164 @@ func TestSkillGoSnippetReportsFailedCall(t *testing.T) {
 	if !strings.Contains(stderr.String(), "policy_denied: check the alias and policy") {
 		t.Errorf("stderr missing policy_denied line:\n%s", stderr.String())
 	}
+}
+
+func goWholeFileSource(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	for _, block := range goSnippet.FindAllStringSubmatch(string(data), -1) {
+		if strings.HasPrefix(strings.TrimSpace(block[1]), "package ") {
+			return block[1]
+		}
+	}
+	t.Fatalf("%s has no whole-file Go snippet", path)
+	return ""
+}
+
+func cleanGoEnv(extra ...string) []string {
+	env := make([]string, 0, len(os.Environ())+len(extra))
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "GBX_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, extra...)
+}
+
+func TestSkillAndQuickstartGoSnippetsRunWithAndWithoutCA(t *testing.T) {
+	skillBinary := compileWholeFile(t, 1, goWholeFileSource(t, "../skills/gearbox/SKILL.md"))
+	quickstartBinary := compileWholeFile(t, 2, goWholeFileSource(t, "../docs/guides/quickstart.md"))
+
+	var mu sync.Mutex
+	var requests []string
+	var auths []string
+	var keys []string
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		auths = append(auths, r.Header.Get("Authorization"))
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		mu.Unlock()
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/calls" {
+			http.Error(w, "unexpected request", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(minimalCallJSON))
+	})
+	plain := httptest.NewServer(handler)
+	defer plain.Close()
+	tlsServer := httptest.NewTLSServer(handler)
+	defer tlsServer.Close()
+	caFile := filepath.Join(t.TempDir(), "ca.crt")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsServer.Certificate().Raw})
+	if err := os.WriteFile(caFile, caPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reset := func() {
+		mu.Lock()
+		requests, auths, keys = nil, nil, nil
+		mu.Unlock()
+	}
+	snapshot := func() ([]string, []string, []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), requests...), append([]string(nil), auths...), append([]string(nil), keys...)
+	}
+	run := func(binary string, env ...string) (string, string, int) {
+		t.Helper()
+		cmd := exec.Command(binary)
+		cmd.Env = cleanGoEnv(env...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		if err == nil {
+			return stdout.String(), stderr.String(), 0
+		}
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("run %s: %v", binary, err)
+		}
+		return stdout.String(), stderr.String(), exitErr.ExitCode()
+	}
+
+	skillCases := []struct {
+		name     string
+		url      string
+		caFile   string
+		key      string
+		wantKey  bool
+		exactKey string
+	}{
+		{"plain no key", plain.URL, "", "", false, ""},
+		{"plain with key", plain.URL, "", "idempotency-key", true, "idempotency-key"},
+		{"tls with ca no key", tlsServer.URL, caFile, "", false, ""},
+		{"tls with ca and key", tlsServer.URL, caFile, "idempotency-key", true, "idempotency-key"},
+	}
+	for _, tc := range skillCases {
+		t.Run("skill "+tc.name, func(t *testing.T) {
+			reset()
+			env := []string{
+				"GBX_URL=" + tc.url,
+				"GBX_API_KEY=api-key",
+				"GBX_ALIAS=chat",
+			}
+			if tc.caFile != "" {
+				env = append(env, "GBX_CA_FILE="+tc.caFile)
+			}
+			if tc.key != "" {
+				env = append(env, "GBX_IDEMPOTENCY_KEY="+tc.key)
+			}
+			_, stderr, code := run(skillBinary, env...)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			gotRequests, gotAuths, gotKeys := snapshot()
+			if len(gotRequests) != 1 || gotRequests[0] != "POST /v1/calls" {
+				t.Fatalf("requests = %v, want [POST /v1/calls]", gotRequests)
+			}
+			if len(gotAuths) != 1 || gotAuths[0] != "Bearer api-key" {
+				t.Fatalf("Authorization = %v, want [Bearer api-key]", gotAuths)
+			}
+			if len(gotKeys) != 1 || gotKeys[0] == "" {
+				t.Fatalf("Idempotency-Key = %v, want a non-empty key", gotKeys)
+			}
+			if tc.wantKey && gotKeys[0] != tc.exactKey {
+				t.Fatalf("Idempotency-Key = %q, want %q", gotKeys[0], tc.exactKey)
+			}
+		})
+	}
+
+	t.Run("quickstart tls with ca", func(t *testing.T) {
+		reset()
+		stdout, stderr, code := run(quickstartBinary,
+			"GBX_URL="+tlsServer.URL,
+			"GBX_API_KEY=api-key",
+			"GBX_ALIAS=chat",
+			"GBX_CA_FILE="+caFile,
+		)
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr)
+		}
+		if !strings.Contains(stdout, "charge: 0 micro-USD") {
+			t.Fatalf("stdout = %q, want the Call charge", stdout)
+		}
+		gotRequests, gotAuths, gotKeys := snapshot()
+		if len(gotRequests) != 1 || gotRequests[0] != "POST /v1/calls" {
+			t.Fatalf("requests = %v, want [POST /v1/calls]", gotRequests)
+		}
+		if len(gotAuths) != 1 || gotAuths[0] != "Bearer api-key" {
+			t.Fatalf("Authorization = %v, want [Bearer api-key]", gotAuths)
+		}
+		if len(gotKeys) != 1 || gotKeys[0] == "" {
+			t.Fatalf("Idempotency-Key = %v, want a generated key", gotKeys)
+		}
+	})
 }
 
 func compileWholeFile(t *testing.T, n int, source string) string {

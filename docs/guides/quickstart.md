@@ -32,33 +32,55 @@ export GBX_ALIAS="chat"
 export GBX_API_KEY="<your-api-key>"
 ```
 
-For the in-cluster listener, use `https://<gearbox-service>:<port>` and set up
-the CA trust described in [Trusting a private CA](private-ca.md) before running
-the example. Point the client at the projected token file instead of a static
-key.
+For the in-cluster listener, use `https://<gearbox-service>:<port>` and set
+`GBX_CA_FILE` to the CA bundle as described in
+[Trusting a private CA](private-ca.md); a privately fronted ingress also needs
+that bundle with a static key. Point the client at the projected token file
+instead of a static key.
 
 ## 3. Go
 
-Create a synchronous Call with `Run`, print the answer text and the Call's
-charge, and handle a problem error.
+Write `main.go` with the program below; it imports the SDK and creates a
+synchronous Call with `Run`, trusting `GBX_CA_FILE` when it is set, prints the
+answer text and the Call's charge, and handles a problem error. Then fetch the
+pinned module and tidy its dependencies.
 
 ```go
 package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 
 	"github.com/steadfast-ly/gearbox-sdk/gearbox"
 )
 
 func main() {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if caFile := os.Getenv("GBX_CA_FILE"); caFile != "" {
+		caPEM, err := os.ReadFile(caFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if !roots.AppendCertsFromPEM(caPEM) {
+			log.Fatal("GBX_CA_FILE contains no certificate")
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	}
 	client, err := gearbox.New(
 		os.Getenv("GBX_URL"),
 		gearbox.StaticToken(os.Getenv("GBX_API_KEY")),
+		gearbox.WithTransport(transport),
 	)
 	if err != nil {
 		log.Fatal(err)
@@ -103,6 +125,15 @@ func main() {
 }
 ```
 
+```sh
+go get github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713
+go mod tidy
+```
+
+`go mod tidy` must run after the code imports the SDK: with no such import it
+removes the requirement, and a later tidy resolves the import to the branch tip
+instead of the pin.
+
 ## 4. Python
 
 The Python client has the same flow. `run` accepts the Call and waits for a
@@ -110,11 +141,23 @@ terminal state.
 
 ```python
 import os
+import ssl
+
+import httpx
 
 import gearbox
 from gearbox import CallRequest, ContentBlock, Message
 
-with gearbox.Client(os.environ["GBX_URL"], token=os.environ["GBX_API_KEY"]) as client:
+verify: ssl.SSLContext | bool = True
+ca_file = os.environ.get("GBX_CA_FILE")
+if ca_file:
+    verify = ssl.create_default_context(cafile=ca_file)
+
+with gearbox.Client(
+    os.environ["GBX_URL"],
+    token=os.environ["GBX_API_KEY"],
+    transport=httpx.HTTPTransport(verify=verify),
+) as client:
     request = CallRequest(
         model={"alias": os.environ["GBX_ALIAS"]},
         messages=[
