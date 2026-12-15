@@ -23,8 +23,19 @@ const (
 
 var (
 	anchorPattern = regexp.MustCompile(`\{: #([A-Za-z0-9_.-]+) \}`)
-	linkPattern   = regexp.MustCompile(`\]\(((?:\.\./)*[a-z0-9-]+(?:/[a-z0-9-]+)*\.md)(?:#([A-Za-z0-9_.-]+))?\)`)
+	linkPattern   = regexp.MustCompile(`\]\(((?:\.\./)*[a-z0-9_-]+(?:/[a-z0-9_-]+)*\.md)(?:#([A-Za-z0-9_.-]+))?\)`)
 )
+
+// canonicalFailureCodes is the server's failed-Call classifier.
+var canonicalFailureCodes = []string{
+	"ambiguous", "attempt_ceiling_exhausted", "budget_exceeded",
+	"capability_rejected", "capability_unavailable", "credential_expired",
+	"deadline_exceeded", "empty_output", "identity_mismatch", "no_final_call",
+	"not_executed", "parse", "policy_denied", "provider_error",
+	"quota_exhausted", "refused", "regex_timeout", "request_error",
+	"retry_quota_exhausted", "rung_misconfigured", "schema_rejected",
+	"truncated", "validation",
+}
 
 func mustLoad(t *testing.T) *document {
 	t.Helper()
@@ -33,6 +44,55 @@ func mustLoad(t *testing.T) *document {
 		t.Fatalf("load %s: %v", specPath, err)
 	}
 	return doc
+}
+
+func mustLoadProblems(t *testing.T) map[string]problemEntry {
+	t.Helper()
+	entries, err := loadProblems("problems.yaml")
+	if err != nil {
+		t.Fatalf("load problems.yaml: %v", err)
+	}
+	return entries
+}
+
+func generateProblemPages(t *testing.T) map[string]string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := generateProblems(mustLoadProblems(t), dir); err != nil {
+		t.Fatalf("generate problems: %v", err)
+	}
+	return readTree(t, dir)
+}
+
+func copyDocsTree(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(filePath string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(src, filePath)
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if relative == "problems" || relative == filepath.Join("reference", "api") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, relative)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func readTree(t *testing.T, dir string) map[string]string {
@@ -224,35 +284,50 @@ func TestReferenceExcludesOperatorOnlySurface(t *testing.T) {
 }
 
 // A generated link must resolve inside the generated site; mkdocs strict would
-// otherwise fail the docs build after generation had already succeeded.
+// otherwise fail the docs build after generation had already succeeded. Both
+// generated trees and the hand-written docs are assembled in one temporary
+// root, so the test does not depend on generated files already being on disk.
 func TestReferenceLinksResolve(t *testing.T) {
-	pages := generatePages(t)
+	doc := mustLoad(t)
+	entries := mustLoadProblems(t)
+	root := t.TempDir()
+	copyDocsTree(t, filepath.Join(docsRoot, "docs"), root)
+	if err := generate(doc, filepath.Join(root, "reference", "api")); err != nil {
+		t.Fatalf("generate reference: %v", err)
+	}
+	if err := generateProblems(entries, filepath.Join(root, "problems")); err != nil {
+		t.Fatalf("generate problems: %v", err)
+	}
 
+	files := readTree(t, root)
 	anchors := map[string]map[string]bool{}
-	for name, page := range pages {
+	for name, page := range files {
+		if !strings.HasSuffix(name, ".md") {
+			continue
+		}
 		anchors[name] = map[string]bool{}
 		for _, match := range anchorPattern.FindAllStringSubmatch(page, -1) {
 			anchors[name][match[1]] = true
 		}
 	}
 
-	const generated = "docs/reference/api"
-	for name, page := range pages {
+	for name, page := range files {
+		if !strings.HasSuffix(name, ".md") {
+			continue
+		}
 		for _, match := range linkPattern.FindAllStringSubmatch(page, -1) {
 			target, anchor := match[1], match[2]
-			resolved := path.Join(generated, target)
-			if file, ok := strings.CutPrefix(resolved, generated+"/"); ok {
-				if _, ok := pages[file]; !ok {
-					t.Errorf("%s links to %s, which is not generated", name, target)
-					continue
-				}
-				if anchor != "" && !anchors[file][anchor] {
-					t.Errorf("%s links to %s#%s, which does not exist", name, target, anchor)
-				}
+			resolved := path.Clean(path.Join(path.Dir(name), target))
+			if strings.HasPrefix(resolved, "../") {
+				t.Errorf("%s links to %s, outside the docs tree", name, target)
 				continue
 			}
-			if _, err := os.Stat(filepath.Join(docsRoot, resolved)); err != nil {
+			if _, ok := files[resolved]; !ok {
 				t.Errorf("%s links to %s, which is not in the docs tree", name, target)
+				continue
+			}
+			if anchor != "" && !anchors[resolved][anchor] {
+				t.Errorf("%s links to %s#%s, which does not exist", name, target, anchor)
 			}
 		}
 	}
@@ -293,6 +368,239 @@ func TestReferenceUsesPublicLanguage(t *testing.T) {
 			if pattern.MatchString(page) {
 				t.Errorf("%s contains %q", name, pattern.String())
 			}
+		}
+	}
+	for name, page := range generateProblemPages(t) {
+		for _, pattern := range forbidden {
+			if pattern.MatchString(page) {
+				t.Errorf("problems/%s contains %q", name, pattern.String())
+			}
+		}
+	}
+	registry, err := os.ReadFile("problems.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pattern := range forbidden {
+		if pattern.Match(registry) {
+			t.Errorf("tools/docsgen/problems.yaml contains %q", pattern.String())
+		}
+	}
+	err = filepath.WalkDir(filepath.Join(docsRoot, "docs"), func(filePath string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(filePath, ".md") {
+			return nil
+		}
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return err
+		}
+		for _, pattern := range forbidden {
+			if pattern.Match(data) {
+				relative, _ := filepath.Rel(docsRoot, filePath)
+				t.Errorf("%s contains %q", relative, pattern.String())
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The registry must cover every problem type the contract declares, and every
+// request case's status must be one the contract declares for it. The retry
+// table covers the Caller's declared problem types; failed-Call codes and the
+// two HTTP refusals the Caller contract does not declare have no entry.
+func TestProblemRegistryCoversTheContract(t *testing.T) {
+	doc := mustLoad(t)
+	reg := mustLoadProblems(t)
+	r := &renderer{doc: doc, res: &resolver{doc: doc}}
+	r.collectProblemsFor(true)
+	if r.res.err != nil {
+		t.Fatal(r.res.err)
+	}
+	for name := range allProblemTypes(t, doc) {
+		entry, ok := reg[name]
+		if !ok {
+			t.Errorf("the contract declares problem type %q, which the registry does not list", name)
+			continue
+		}
+		c, ok := caseFor(entry, contextRequest)
+		if !ok {
+			t.Errorf("the contract declares problem type %q, but the registry has no request case", name)
+			continue
+		}
+		info := r.problems[name]
+		if info == nil {
+			t.Errorf("the contract declares problem type %q, but no response collected it", name)
+			continue
+		}
+		if !containsInt(info.Statuses, c.Status) {
+			t.Errorf("%s: registry request status %d, contract declares %v", name, c.Status, info.Statuses)
+		}
+	}
+	for code, want := range map[string]int{"bad_gateway": 502, "method_not_allowed": 405} {
+		c, ok := caseFor(reg[code], contextRequest)
+		if !ok {
+			t.Errorf("%s: registry has no request case", code)
+			continue
+		}
+		if c.Status != want {
+			t.Errorf("%s: registry status %d, want %d", code, c.Status, want)
+		}
+		if r.problems[code] != nil {
+			t.Errorf("%s: contract unexpectedly declares this extra problem type", code)
+		}
+	}
+
+	r = &renderer{doc: doc, res: &resolver{doc: doc}}
+	r.collectProblemsFor(false)
+	if r.res.err != nil {
+		t.Fatal(r.res.err)
+	}
+	requestWithoutRetry := map[string]bool{
+		// The Caller contract does not declare these two HTTP refusals, so
+		// collectProblemsFor never requires an entry for them.
+		"bad_gateway":        true,
+		"method_not_allowed": true,
+	}
+	for code, entry := range reg {
+		if _, ok := retry.Lookup(code); ok {
+			continue
+		}
+		if r.problems[code] != nil {
+			t.Errorf("registry code %q is a Caller problem type but has no retryability entry", code)
+			continue
+		}
+		if _, ok := caseFor(entry, contextRequest); ok && !requestWithoutRetry[code] {
+			t.Errorf("registry request code %q has no retryability entry", code)
+		}
+	}
+}
+
+// Every contract problem type has a request case, and exactly the canonical
+// failed-Call codes have a failed_call case; dropping a context fails here.
+func TestProblemRegistryContextsMatchTheContract(t *testing.T) {
+	doc := mustLoad(t)
+	reg := mustLoadProblems(t)
+	wantRequest := map[string]bool{}
+	for name := range allProblemTypes(t, doc) {
+		wantRequest[name] = true
+	}
+	wantRequest["bad_gateway"] = true
+	wantRequest["method_not_allowed"] = true
+	wantFailed := map[string]bool{}
+	for _, code := range canonicalFailureCodes {
+		wantFailed[code] = true
+	}
+	gotRequest := map[string]bool{}
+	gotFailed := map[string]bool{}
+	for code, entry := range reg {
+		if _, ok := caseFor(entry, contextRequest); ok {
+			gotRequest[code] = true
+		}
+		if _, ok := caseFor(entry, contextFailedCall); ok {
+			gotFailed[code] = true
+		}
+	}
+	for code := range wantRequest {
+		if !gotRequest[code] {
+			t.Errorf("%q has no request case", code)
+		}
+	}
+	for code := range gotRequest {
+		if !wantRequest[code] {
+			t.Errorf("%q has an unexpected request case", code)
+		}
+	}
+	for _, code := range canonicalFailureCodes {
+		if !gotFailed[code] {
+			t.Errorf("%q has no failed_call case", code)
+		}
+	}
+	for code := range gotFailed {
+		if !wantFailed[code] {
+			t.Errorf("%q has an unexpected failed_call case", code)
+		}
+	}
+}
+
+// The registry is the frozen public set of problem type suffixes; a code added
+// or removed without updating it must fail here.
+func TestProblemRegistryHasTheFrozenSet(t *testing.T) {
+	reg := mustLoadProblems(t)
+	frozen := []string{
+		"ambiguous", "attempt_ceiling_exhausted", "bad_gateway", "body_too_large",
+		"budget_exceeded", "capability_rejected", "capability_unavailable",
+		"context_exceeded", "credential_expired", "credential_header_too_large",
+		"credential_missing", "deadline_exceeded", "empty_output", "forbidden",
+		"idempotency_conflict", "idempotency_key_missing", "identity_mismatch",
+		"internal", "max_cost_too_low", "method_not_allowed", "no_final_call",
+		"not_executed", "not_found", "operator_header_invalid",
+		"operator_not_console", "operator_required", "parse", "policy_denied",
+		"provider_error", "queue_full", "quota_exhausted", "rate_limited",
+		"refused", "regex_timeout", "request_error", "request_invalid",
+		"retry_quota_exhausted", "rung_misconfigured", "schema_invalid",
+		"schema_rejected", "selector_unavailable", "truncated", "unauthenticated",
+		"unavailable", "unsupported", "validation",
+	}
+	for _, code := range frozen {
+		if _, ok := reg[code]; !ok {
+			t.Errorf("the registry is missing problem type %q", code)
+		}
+	}
+	for code := range reg {
+		if !contains(frozen, code) {
+			t.Errorf("the registry has unexpected problem type %q", code)
+		}
+	}
+}
+
+// Every registry code has a generated page naming its URI and linking to the
+// hand-written error guide and the API reference.
+func TestProblemsGenerateAPagePerCode(t *testing.T) {
+	reg := mustLoadProblems(t)
+	pages := generateProblemPages(t)
+	if _, ok := pages["index.md"]; !ok {
+		t.Error("problems/index.md is missing")
+	}
+	for code := range reg {
+		page, ok := pages[code+".md"]
+		if !ok {
+			t.Errorf("no generated page for %q", code)
+			continue
+		}
+		if !strings.Contains(page, "`https://steadfast-ly.github.io/gearbox-sdk/problems/"+code+"`") {
+			t.Errorf("%s does not name its problem type URI", code)
+		}
+		if !strings.Contains(page, "../concepts/errors.md") {
+			t.Errorf("%s does not link to the errors guide", code)
+		}
+		if !strings.Contains(page, "../reference/api/problems.md") {
+			t.Errorf("%s does not link to the API reference", code)
+		}
+	}
+}
+
+// The problem pages must be byte-identical between two runs.
+func TestProblemsAreDeterministic(t *testing.T) {
+	entries := mustLoadProblems(t)
+	dirs := []string{t.TempDir(), t.TempDir()}
+	for _, dir := range dirs {
+		if err := generateProblems(entries, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := readTree(t, dirs[0]), readTree(t, dirs[1])
+	if len(first) != len(second) {
+		t.Fatalf("two runs wrote %d and %d files", len(first), len(second))
+	}
+	for name, page := range first {
+		if page != second[name] {
+			t.Errorf("%s differs between two runs", name)
 		}
 	}
 }
@@ -547,11 +855,13 @@ func TestFailureCodeTableCoversTheSet(t *testing.T) {
 	}
 	found := map[string]bool{}
 	for _, line := range strings.Split(text[start:], "\n") {
-		if strings.HasPrefix(line, "| `") {
-			rest := strings.TrimPrefix(line, "| `")
-			code, _, ok := strings.Cut(rest, "`")
-			if ok {
-				found[code] = true
+		if strings.HasPrefix(line, "| ") {
+			if start := strings.Index(line, "`"); start >= 0 {
+				rest := line[start+1:]
+				code, _, ok := strings.Cut(rest, "`")
+				if ok {
+					found[code] = true
+				}
 			}
 			continue
 		}
@@ -559,24 +869,13 @@ func TestFailureCodeTableCoversTheSet(t *testing.T) {
 			break
 		}
 	}
-	// The contract does not enumerate failed-Call codes. This list is the
-	// server's failure classifier (the design's error-code section) and must be
-	// updated with it.
-	canonical := []string{
-		"ambiguous", "attempt_ceiling_exhausted", "budget_exceeded",
-		"capability_unavailable", "credential_expired", "deadline_exceeded",
-		"empty_output", "identity_mismatch", "no_final_call", "parse",
-		"policy_denied", "provider_error", "quota_exhausted", "refused",
-		"regex_timeout", "retry_quota_exhausted", "rung_misconfigured",
-		"schema_rejected", "truncated", "validation",
-	}
-	for _, code := range canonical {
+	for _, code := range canonicalFailureCodes {
 		if !found[code] {
 			t.Errorf("the failure-code table is missing %q", code)
 		}
 	}
 	for code := range found {
-		if !contains(canonical, code) {
+		if !contains(canonicalFailureCodes, code) {
 			t.Errorf("the failure-code table has an unexpected code %q", code)
 		}
 	}

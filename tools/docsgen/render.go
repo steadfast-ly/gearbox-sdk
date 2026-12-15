@@ -998,7 +998,7 @@ func (r *renderer) renderProblems() []byte {
 			automatic = "Yes"
 		}
 		rows = append(rows, []string{
-			fmt.Sprintf("[`%s`](#type-%s)", name, name),
+			fmt.Sprintf("[`%s`](../../problems/%s.md)", name, name),
 			joinInts(info.Statuses),
 			automatic,
 		})
@@ -1016,6 +1016,7 @@ func (r *renderer) renderProblems() []byte {
 			fmt.Fprintf(&b, "**Clients retry:** no — %s.\n\n", verdict.Why)
 		}
 		writeParagraph(&b, info.Text)
+		fmt.Fprintf(&b, "See the [`%s` problem page](../../problems/%s.md) for what the caller sees and what to do.\n\n", name, name)
 	}
 	b.WriteString("A `failed` Call is not an HTTP error: it answers `200` with an embedded problem whose `type` is the failure code. See [Errors and problem types](../../concepts/errors.md).\n")
 	return []byte(b.String())

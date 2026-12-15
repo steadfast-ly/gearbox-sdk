@@ -36,28 +36,33 @@ A new Call starts fresh only with a **new** idempotency key. Replaying the key
 that ended `failed` returns that failure, or `result_expired` after the Replay
 window; it never runs the work again.
 
-| Code | Meaning | Can a new Call help? |
-| --- | --- | --- |
-| `schema_rejected` | The answer could not be checked: no answer schema, or one that does not compile. | Only with a corrected schema or a different model. |
-| `no_final_call` | The model never produced the final answer. | Yes, with a clearer instruction or a different model. |
-| `parse` | The answer could not be parsed as JSON. | Yes, with a clearer instruction or a different model. |
-| `validation` | The answer did not validate against the schema. | Yes, or fix the schema. |
-| `truncated` | The output budget ran out. | Yes, with a larger `max_tokens`. |
-| `refused` | The provider signalled a refusal. | Only with different input; it is not retried. |
-| `empty_output` | The model returned nothing. | Yes, with a clearer instruction or a different model. |
-| `regex_timeout` | The schema's regex budget ran out. | Yes, with a simpler pattern. |
-| `ambiguous` | An Attempt may have executed and its outcome is unknown. | Yes; check the charge first. |
-| `quota_exhausted` | The provider's quota is exhausted. | Only after the quota resets. |
-| `provider_error` | The provider returned an error. | Yes. |
-| `credential_expired` | No valid credential was left at dispatch. | Yes, with a valid credential. |
-| `identity_mismatch` | The credential's verified identity is outside the Caller's declared identities. | Only with a matching credential. |
-| `policy_denied` | A routing rule denies the Deployment. | Only after the policy changes. |
-| `capability_unavailable` | No Rung serves a requested capability. | Only with a different requirement. |
-| `rung_misconfigured` | The last Rung is disabled. | Only after an operator clears it. |
-| `deadline_exceeded` | The execution deadline passed. | Yes, with a longer `deadline_seconds`. |
-| `budget_exceeded` | A day cap or `max_cost` refused the Call before dispatch, or an Attempt completed, charged more than its reservation, and the Call ended after it. | For a refusal, wait for the cap or raise `max_cost`. For an overrun, the Attempt is already charged; read `charge` before submitting another Call. |
-| `retry_quota_exhausted` | The retry bucket is empty. | Yes, after it refills. |
-| `attempt_ceiling_exhausted` | The 12-Attempt ceiling was reached. | Yes; a new Call has a fresh ceiling. |
+Each code links to its page under [Problem types](../problems/index.md). Each code's page says what to do.
+
+| Code | Meaning |
+| --- | --- |
+| [`schema_rejected`](../problems/schema_rejected.md) | The answer schema could not be checked: no answer schema was present, or the schema does not compile. |
+| [`no_final_call`](../problems/no_final_call.md) | The model did not produce the final answer the schema or tool request required. |
+| [`parse`](../problems/parse.md) | The model's answer could not be parsed as JSON. |
+| [`validation`](../problems/validation.md) | The answer did not validate against the output schema. |
+| [`truncated`](../problems/truncated.md) | The model stopped before finishing because the output budget or the input context window ran out. |
+| [`refused`](../problems/refused.md) | The provider explicitly refused the request. |
+| [`empty_output`](../problems/empty_output.md) | The model returned no answer. |
+| [`regex_timeout`](../problems/regex_timeout.md) | Validating the answer against a schema regular expression exhausted its time budget. |
+| [`ambiguous`](../problems/ambiguous.md) | An Attempt may have executed and its outcome is unknown, so it may have been charged. |
+| [`quota_exhausted`](../problems/quota_exhausted.md) | The provider account's quota or credit is exhausted. |
+| [`provider_error`](../problems/provider_error.md) | The provider returned an error while executing the Attempt. |
+| [`credential_expired`](../problems/credential_expired.md) | No valid credential was left at dispatch, for example because the supplied credential expired. |
+| [`identity_mismatch`](../problems/identity_mismatch.md) | The supplied credential's verified identity is outside the identities the caller declared. |
+| [`policy_denied`](../problems/policy_denied.md) | A routing rule denied the Deployment the Call tried to use. |
+| [`capability_unavailable`](../problems/capability_unavailable.md) | The Call ended because no remaining Deployment can serve a required capability, or the only Deployment that could serve it would degrade the request and the caller set `on_degraded: fail`. |
+| [`capability_rejected`](../problems/capability_rejected.md) | The provider refused a capability that the Deployment declared for this request. |
+| [`rung_misconfigured`](../problems/rung_misconfigured.md) | The provider refused the Deployment's own configuration, credential, permission or model. |
+| [`not_executed`](../problems/not_executed.md) | This Attempt did not execute; earlier Attempts may have been charged — read `charge`. |
+| [`request_error`](../problems/request_error.md) | The provider rejected the request as invalid for every Deployment in the chain. |
+| [`deadline_exceeded`](../problems/deadline_exceeded.md) | The Call's execution deadline passed before the Call could finish. |
+| [`budget_exceeded`](../problems/budget_exceeded.md) | The Call ended because a day cap or its `max_cost` could not accommodate the next Attempt, or an Attempt overran its reservation. |
+| [`retry_quota_exhausted`](../problems/retry_quota_exhausted.md) | The Call had no retry allowance left to continue. |
+| [`attempt_ceiling_exhausted`](../problems/attempt_ceiling_exhausted.md) | The Call reached the maximum number of dispatched Attempts. |
 
 `budget_exceeded` is not always a pre-dispatch refusal: an over-reservation
 ends the Call after the charged Attempt. Read `charge` before retrying.

@@ -24,6 +24,7 @@ PYGEN_DIR    := "python/src/gearbox/_gen"
 # Generated at docs-build time and never committed: the spec is the source, so
 # a reference page that disagrees with it cannot exist.
 DOCS_REF     := "docs/reference/api"
+DOCS_PROBLEMS := "docs/problems"
 
 # List the available recipes
 default:
@@ -246,7 +247,7 @@ contract-test:
     fi
     # The published examples are generated here, never committed, so the
     # published-example scenario cannot run against a stale copy.
-    {{ GO }} run ./tools/docsgen -spec {{ SPEC }} -out {{ DOCS_REF }}
+    {{ GO }} run ./tools/docsgen -spec {{ SPEC }} -out {{ DOCS_REF }} -problems-out {{ DOCS_PROBLEMS }}
     (cd contract/go && {{ GO }} test -count=1 ./...)
     (cd contract/python && uv run --quiet --project ../../python pytest)
 
@@ -262,7 +263,7 @@ contract-local:
 # The output is gitignored: `docs-build` and `docs-serve` regenerate it, so a
 # stale copy can never be served.
 docsgen:
-    {{ GO }} run ./tools/docsgen -spec {{ SPEC }} -out {{ DOCS_REF }}
+    {{ GO }} run ./tools/docsgen -spec {{ SPEC }} -out {{ DOCS_REF }} -problems-out {{ DOCS_PROBLEMS }}
 
 # Prove the generator covers every operation, schema and problem type, that
 # every link resolves, and that the output is deterministic.
