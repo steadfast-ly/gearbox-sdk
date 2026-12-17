@@ -109,6 +109,11 @@
     "automatic": false,
     "why": "a `4xx` other than `429` is returned"
   },
+  "source_unavailable": {
+    "status": 422,
+    "automatic": false,
+    "why": "a `4xx` other than `429` is returned"
+  },
   "unauthenticated": {
     "status": 401,
     "automatic": false,

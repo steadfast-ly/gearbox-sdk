@@ -71,6 +71,8 @@ const CredentialBedrockShortTerm CredentialType = "bedrock-short-term"
 const CredentialFederated CredentialType = "federated"
 const DroppedBlockKindText gen.DroppedBlockKind = "text"
 const DroppedBlockKindToolUse gen.DroppedBlockKind = "tool_use"
+const MediaSourceTypeBase64 gen.MediaSourceType = "base64"
+const MediaSourceTypeS3 gen.MediaSourceType = "s3"
 const MessageRoleAssistant gen.MessageRole = "assistant"
 const MessageRoleUser gen.MessageRole = "user"
 const ProblemBaseURI string = "https://steadfast-ly.github.io/gearbox-sdk/problems"
@@ -113,6 +115,7 @@ var ErrRateLimited problemType
 var ErrRequestInvalid problemType
 var ErrSchemaInvalid problemType
 var ErrSelectorUnavailable problemType
+var ErrSourceUnavailable problemType
 var ErrUnauthenticated problemType
 var ErrUnavailable problemType
 var ErrUnsupported problemType
@@ -269,6 +272,7 @@ type Call = gen.Call
     Output any `json:"output,omitempty"`
     Principal *string `json:"principal,omitempty"`
     Request any `json:"request,omitempty"`
+    RequestUnavailable *bool `json:"request_unavailable,omitempty"`
     Resolved gen.Resolved `json:"resolved"`
     ResultExpired *bool `json:"result_expired,omitempty"`
     Session *string `json:"session,omitempty"`
@@ -492,12 +496,14 @@ type ContentBlock = gen.ContentBlock
   underlying struct {
     Cache *gen.CacheMarker `json:"cache,omitempty"`
     Content *string `json:"content,omitempty"`
+    ContentBlocks *[]gen.ContentBlock `json:"content_blocks,omitempty"`
     Data *string `json:"data,omitempty"`
     Id *string `json:"id,omitempty"`
     Input *map[string]any `json:"input,omitempty"`
     IsError *bool `json:"is_error,omitempty"`
     Name *string `json:"name,omitempty"`
     Signature *string `json:"signature,omitempty"`
+    Source *gen.MediaSource `json:"source,omitempty"`
     Text *string `json:"text,omitempty"`
     Thinking *string `json:"thinking,omitempty"`
     ToolUseId *string `json:"tool_use_id,omitempty"`
@@ -673,6 +679,29 @@ type LocalFix = gen.LocalFix
     (none)
   methods (*LocalFix):
     (none)
+type MediaSource = gen.MediaSource
+  underlying struct {
+    Data *string `json:"data,omitempty"`
+    MediaType string `json:"media_type"`
+    Sha256 *string `json:"sha256,omitempty"`
+    Type gen.MediaSourceType `json:"type"`
+    Uri *string `json:"uri,omitempty"`
+    VersionId *string `json:"version_id,omitempty"`
+  }
+  methods (MediaSource):
+    (none)
+  methods (*MediaSource):
+    (none)
+type MediaSourceType = gen.MediaSourceType
+  underlying string
+  methods (MediaSourceType):
+    Known() bool
+    String() string
+    Valid() bool
+  methods (*MediaSourceType):
+    Known() bool
+    String() string
+    Valid() bool
 type Message = gen.Message
   underlying struct {
     Content []gen.ContentBlock `json:"content"`
@@ -1146,6 +1175,7 @@ type gen.Call struct {
   Output any `json:"output,omitempty"`
   Principal *string `json:"principal,omitempty"`
   Request any `json:"request,omitempty"`
+  RequestUnavailable *bool `json:"request_unavailable,omitempty"`
   Resolved gen.Resolved `json:"resolved"`
   ResultExpired *bool `json:"result_expired,omitempty"`
   Session *string `json:"session,omitempty"`
@@ -1318,12 +1348,14 @@ type gen.Capabilities struct {
 type gen.ContentBlock struct {
   Cache *gen.CacheMarker `json:"cache,omitempty"`
   Content *string `json:"content,omitempty"`
+  ContentBlocks *[]gen.ContentBlock `json:"content_blocks,omitempty"`
   Data *string `json:"data,omitempty"`
   Id *string `json:"id,omitempty"`
   Input *map[string]any `json:"input,omitempty"`
   IsError *bool `json:"is_error,omitempty"`
   Name *string `json:"name,omitempty"`
   Signature *string `json:"signature,omitempty"`
+  Source *gen.MediaSource `json:"source,omitempty"`
   Text *string `json:"text,omitempty"`
   Thinking *string `json:"thinking,omitempty"`
   ToolUseId *string `json:"tool_use_id,omitempty"`
@@ -1406,6 +1438,27 @@ type gen.LocalFix struct {
     (none)
   methods (*gen.LocalFix):
     (none)
+type gen.MediaSource struct {
+  Data *string `json:"data,omitempty"`
+  MediaType string `json:"media_type"`
+  Sha256 *string `json:"sha256,omitempty"`
+  Type gen.MediaSourceType `json:"type"`
+  Uri *string `json:"uri,omitempty"`
+  VersionId *string `json:"version_id,omitempty"`
+}
+  methods (gen.MediaSource):
+    (none)
+  methods (*gen.MediaSource):
+    (none)
+type gen.MediaSourceType string
+  methods (gen.MediaSourceType):
+    Known() bool
+    String() string
+    Valid() bool
+  methods (*gen.MediaSourceType):
+    Known() bool
+    String() string
+    Valid() bool
 type gen.Message struct {
   Content []gen.ContentBlock `json:"content"`
   Role gen.MessageRole `json:"role"`

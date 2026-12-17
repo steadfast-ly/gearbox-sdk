@@ -781,7 +781,7 @@ def _resolve_schema(
             assert ref.startswith("#/components/schemas/")
             name = ref.rsplit("/", 1)[-1]
             if name in seen:
-                raise AssertionError(f"recursive schema reference: {name}")
+                return {"$ref": ref}
             return _resolve_schema(spec, spec["components"]["schemas"][name], seen | {name})
         return {key: _resolve_schema(spec, value, seen) for key, value in node.items()}
     if isinstance(node, list):
@@ -792,7 +792,9 @@ def _resolve_schema(
 def _call_request_schema(spec: dict[str, object]) -> dict[str, object]:
     schema = _resolve_schema(spec, {"$ref": "#/components/schemas/CallRequest"})
     assert isinstance(schema, dict)
-    return schema
+    components = spec["components"]
+    assert isinstance(components, dict)
+    return {**schema, "components": components}
 
 
 def _validate_call_request(schema: dict[str, object], body: object, where: str) -> None:

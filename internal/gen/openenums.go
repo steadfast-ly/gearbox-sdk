@@ -18,16 +18,17 @@ var OpenEnums = []string{
 	"ContentReadRole",
 	"ContentReadSource",
 	"DroppedBlockKind",
+	"MediaSourceType",
 	"ResponseBlockType",
 	"RungValidityMode",
 	"RungValidityUsedMode",
 	"WebhookEventType",
 }
 
-// The response enums are open: the server may add a value, and a value this
-// client does not know must decode and be passed through. These helpers make
-// the generated type usable without closing it. `Known` is `Valid` under the
-// name the contract uses; `String` makes the value printable.
+// An open enum may gain values: a value this client does not know is kept and
+// passed through (decoded from a response, sent in a request). These helpers
+// make the generated type usable without closing it; `Known` is `Valid` under
+// the name the contract uses and `String` makes the value printable.
 
 // Known reports whether the value is one the contract defines.
 func (e AttemptCostFlag) Known() bool { return e.Valid() }
@@ -123,6 +124,12 @@ func (e DroppedBlockKind) Known() bool { return e.Valid() }
 
 // String returns the value unchanged.
 func (e DroppedBlockKind) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e MediaSourceType) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e MediaSourceType) String() string { return string(e) }
 
 // Known reports whether the value is one the contract defines.
 func (e ResponseBlockType) Known() bool { return e.Valid() }

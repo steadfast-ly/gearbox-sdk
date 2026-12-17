@@ -283,6 +283,13 @@ selector_unavailable:
       status: 422
       meaning: "The granted model reference matches no Deployment in the catalog."
       action: "Choose a model reference that the catalog serves."
+source_unavailable:
+  title: "Source Unavailable"
+  cases:
+    - context: request
+      status: 422
+      meaning: "An allowlisted S3 media object could not be read."
+      action: "Check the source URI, version, bucket allowlist and permissions, then send the request again."
 truncated:
   title: "Output truncated"
   cases:
@@ -310,6 +317,12 @@ unsupported:
       status: 400
       meaning: "The request uses a feature or block type that Gearbox does not serve."
       action: "Remove the unsupported feature or use a supported alternative."
+unsupported_by_worker:
+  title: "Unsupported by worker"
+  cases:
+    - context: failed_call
+      meaning: "A worker could not run the stored request: it carries a member, delivery mode or block kind the worker does not understand. The detail names the reason class, a set that may grow."
+      action: "Read the Call's `charge` first; the Call ends `ambiguous` instead when an earlier Attempt may have executed. Submit a new Call from a client that matches the Instance's version, or ask your platform team to upgrade the workers."
 validation:
   title: "Answer failed schema validation"
   cases:

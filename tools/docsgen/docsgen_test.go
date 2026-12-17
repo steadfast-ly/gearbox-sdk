@@ -34,7 +34,7 @@ var canonicalFailureCodes = []string{
 	"not_executed", "parse", "policy_denied", "provider_error",
 	"quota_exhausted", "refused", "regex_timeout", "request_error",
 	"retry_quota_exhausted", "rung_misconfigured", "schema_rejected",
-	"truncated", "validation",
+	"truncated", "unsupported_by_worker", "validation",
 }
 
 func mustLoad(t *testing.T) *document {
@@ -696,8 +696,9 @@ func TestProblemRegistryHasTheFrozenSet(t *testing.T) {
 		"provider_error", "queue_full", "quota_exhausted", "rate_limited",
 		"refused", "regex_timeout", "request_error", "request_invalid",
 		"retry_quota_exhausted", "rung_misconfigured", "schema_invalid",
-		"schema_rejected", "selector_unavailable", "truncated", "unauthenticated",
-		"unavailable", "unsupported", "validation",
+		"schema_rejected", "selector_unavailable", "source_unavailable",
+		"truncated", "unauthenticated", "unavailable", "unsupported",
+		"unsupported_by_worker", "validation",
 	}
 	for _, code := range frozen {
 		if _, ok := reg[code]; !ok {

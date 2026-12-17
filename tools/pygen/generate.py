@@ -7,11 +7,11 @@ check-generated` fails when the committed output differs from a fresh run.
 
 Two rules the generated models must keep:
 
-* a response enum is OPEN -- a value the server adds later decodes and is
-  passed through -- while a request enum is closed, so a caller's typo is a
-  validation error. The direction is derived from the schema's request
-  reachability, not from the marker alone: a request enum marked `x-open-enum`
-  and a response enum declared with a plain `enum` are both refused;
+* an enum marked `x-open-enum` is OPEN, whether it sits in a request or a
+  response -- an unknown value is kept and passed through (decoded from a
+  response, sent in a request) -- while a plain `enum` in a request is
+  closed, so a caller's typo is a validation error, and a response enum
+  declared with a plain `enum` is refused;
 * a response model accepts members it does not know and keeps them (the
   contract's `/v1` is additive-only, so `extra="allow"` forwards a newer
   server's field instead of dropping it), while a request model refuses them.
@@ -320,10 +320,6 @@ class Builder:
                 )
             return name
         is_open = "x-open-enum" in schema
-        if request and is_open:
-            raise GenerationError(
-                f"{pointer} is a request enum marked x-open-enum; request enums are closed"
-            )
         if not request and not is_open:
             raise GenerationError(
                 f"{pointer} is a response enum without x-open-enum; mark it x-open-enum"
@@ -524,7 +520,7 @@ class Builder:
             "",
             "",
             "class OpenEnum(str):",
-            '    """A response enum the server may extend: an unknown value is kept."""',
+            '    """An enum the contract marks open: an unknown value is kept."""',
             "",
             "    _KNOWN_VALUES: ClassVar[frozenset[str]] = frozenset()",
             "",

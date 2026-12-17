@@ -1330,7 +1330,9 @@ components:
       x-problem-types:
         - idempotency_conflict
     TooLarge:
-      description: The request body exceeded the Caller's limit while it streamed.
+      description: |
+        The request body exceeded the Instance or Caller limit while it streamed
+        (16 MiB by default), or the credential header exceeded its limit.
       content:
         application/problem+json:
           schema:
@@ -1340,11 +1342,13 @@ components:
         - credential_header_too_large
     Unprocessable:
       description: |
-        The request is well formed and authorized, but the catalog, the policy or
-        the model's capabilities cannot serve it. That includes the Rung the
-        first Attempt would dispatch to: a capability it cannot serve, or a strip
-        of the request's sampling parameters or cache breakpoints, is refused
-        under `on_degraded: fail` (`capability_unavailable`).
+        The request is well formed and authorized, but the catalog, the policy,
+        an external media source or the model's capabilities cannot serve it.
+        That includes the Rung the first Attempt would dispatch to: a capability
+        it cannot serve, or a strip of the request's sampling parameters or
+        cache breakpoints, is refused under `on_degraded: fail`
+        (`capability_unavailable`), and an allowlisted S3 media object that
+        cannot be read (`source_unavailable`).
       content:
         application/problem+json:
           schema:
@@ -1355,6 +1359,7 @@ components:
         - capability_unavailable
         - context_exceeded
         - max_cost_too_low
+        - source_unavailable
         - credential_missing
         - credential_expired
     TooManyRequests:
@@ -1612,25 +1617,45 @@ components:
       type: object
       additionalProperties: false
       required: [type]
+      description: |
+        One block in a message or system prompt. `type` selects the members that
+        carry it; unknown members are refused with `400 request_invalid`.
+        `image` and `document` blocks are accepted in `user` messages and inside
+        `tool_result.content_blocks` (carrying `source` and optional `cache`);
+        they are refused with `400 unsupported` in `system` and `assistant`
+        turns.
       properties:
         type:
           type: string
           enum: [text, tool_use, tool_result, thinking, redacted_thinking, image, document]
           description: |
-            `image` and `document` are reserved for a later release and refused
-            with `400 unsupported`.
+            Block kind. `image` and `document` are accepted in `user` messages
+            and in `tool_result.content_blocks`, and refused with
+            `400 unsupported` in `system` and `assistant` turns.
         text:
           type: string
         id:
           type: string
         name:
           type: string
+          description: The tool name on a `tool_use` block.
         input:
           type: object
         tool_use_id:
           type: string
         content:
           type: string
+          description: |
+            Plain-text content of a `tool_result` block. Mutually exclusive with
+            `content_blocks`.
+        content_blocks:
+          type: array
+          minItems: 1
+          description: |
+            Structured content blocks of a `tool_result` block (`text`, `image`
+            and `document` blocks). Mutually exclusive with `content`.
+          items:
+            $ref: '#/components/schemas/ContentBlock'
         is_error:
           type: boolean
         thinking:
@@ -1639,8 +1664,64 @@ components:
           type: string
         data:
           type: string
+          description: Opaque provider payload on a `redacted_thinking` block.
+        source:
+          description: |
+            Media payload source on an `image` or `document` block (subject to
+            the Instance and Caller per-block byte, per-request byte and block
+            count limits).
+          $ref: '#/components/schemas/MediaSource'
         cache:
+          description: |
+            Optional cache breakpoint on the block. Supported on `text`,
+            `tool_use`, `tool_result`, `image` and `document` blocks (including
+            nested blocks inside `tool_result.content_blocks`); stripped on
+            Rungs that do not declare `cache_breakpoints`.
           $ref: '#/components/schemas/CacheMarker'
+    MediaSource:
+      type: object
+      additionalProperties: false
+      required: [type, media_type]
+      description: |
+        Media payload source for an `image` or `document` block. Unknown members
+        are refused with `400 request_invalid`.
+      properties:
+        type:
+          type: string
+          description: |
+            Source transport kind: `base64` for inline bytes or `s3` for an
+            allowlisted S3 object. OPEN: clients pass unknown values through.
+          x-open-enum: [base64, s3]
+        media_type:
+          type: string
+          description: |
+            IANA media type of the image or document payload. Supported types
+            are declared per Deployment; unsupported types are refused with
+            `400 unsupported`.
+        data:
+          type: string
+          description: |
+            Standard padded base64-encoded bytes without whitespace or a
+            data-URI prefix. Required when `type` is `base64`; refused when
+            `type` is `s3`.
+        uri:
+          type: string
+          description: |
+            S3 object URI (`s3://bucket/prefix/key`) under one of the Caller's
+            allowlisted bucket/prefix entries. Required when `type` is `s3`;
+            refused when `type` is `base64`.
+        version_id:
+          type: string
+          description: |
+            Optional S3 object version identifier on `type: s3` requests. Echoed
+            with the resolved object version on stored-content reads; refused
+            when `type` is `base64`.
+        sha256:
+          type: string
+          description: |
+            Lowercase hex SHA-256 digest of the accepted bytes, present on
+            `type: s3` blocks in stored-content reads. Refused on request input
+            with `400 request_invalid`.
     CacheMarker:
       type: object
       additionalProperties: false
@@ -1720,9 +1801,15 @@ components:
             A failed Call's embedded problem. Its `type` is the failure code
             the Call ended on, e.g. `identity_mismatch` when a supplied
             credential's verified identity
-            lies outside the Caller's declared organisation identities. The
-            detail names the credential fingerprint, never the foreign
-            identity.
+            lies outside the Caller's declared organisation identities, or
+            `unsupported_by_worker` when a worker cannot run the stored
+            request a later wave wrote. The `detail` is prose; for
+            `unsupported_by_worker` it names the reason class
+            (`unknown_member`, `delivery`, or `block_kind`), a set that is
+            open: clients must tolerate new classes. The Call ends
+            `ambiguous` instead when an earlier Attempt may have executed.
+            For `identity_mismatch`, the detail names the
+            credential fingerprint, never the foreign identity.
           $ref: '#/components/schemas/Problem'
         content:
           type: array
@@ -1734,10 +1821,26 @@ components:
             $ref: '#/components/schemas/ResponseBlock'
         request:
           description: |
-            The stored request body, returned only on the content path
-            (`?content=true`). It is the Caller's own JSON request as accepted,
-            and it never appears on a metadata read.
+            The stored request in Gearbox's internal shape
+            (`model_request.Messages[].Blocks[]`), returned only on the content
+            path (`?content=true`). An `image` or `document` block keeps its
+            accepted members: a `base64` source keeps the Caller's `Data` as
+            accepted, while an `s3` source is shown as the reference member
+            `source` (`{"type":"s3","media_type":"...","uri":"...","version_id":"...","sha256":"..."}`,
+            only the non-empty fields) and never the fetched bytes. Unknown or
+            wrong-typed members are dropped; a block carrying one becomes a
+            placeholder object with `Kind` (the original kind string, or
+            `unknown`), `Placeholder: true`, and the string members `MediaType`,
+            `SHA256`, `S3URI` and `S3VersionID` when the stored block carried
+            them; a placeholder never carries inline data. It never appears on a
+            metadata read. Absent when `request_unavailable` is true.
           additionalProperties: true
+        request_unavailable:
+          type: boolean
+          description: |
+            The Call's stored request was present but could not be parsed or
+            had no locatable model_request, so it is withheld: the metadata is
+            answered without `request`. Content reads only.
         caller:
           type: string
           description: The Caller that sent the Call. Present on the list and the single read.
@@ -2593,6 +2696,16 @@ components:
           type: boolean
         documents:
           type: boolean
+        image_media_types:
+          type: array
+          items:
+            type: string
+          description: Declared image media types served by this Deployment.
+        document_media_types:
+          type: array
+          items:
+            type: string
+          description: Declared document media types served by this Deployment.
         cache_breakpoints:
           type: boolean
         streaming:

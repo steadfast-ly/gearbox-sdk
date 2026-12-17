@@ -465,6 +465,24 @@ func (e DroppedBlockKind) Valid() bool {
 	}
 }
 
+// Defines values for MediaSourceType.
+const (
+	MediaSourceTypeBase64 MediaSourceType = "base64"
+	MediaSourceTypeS3     MediaSourceType = "s3"
+)
+
+// Valid indicates whether the value is a known member of the MediaSourceType enum.
+func (e MediaSourceType) Valid() bool {
+	switch e {
+	case MediaSourceTypeBase64:
+		return true
+	case MediaSourceTypeS3:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageRole.
 const (
 	MessageRoleAssistant MessageRole = "assistant"
@@ -811,9 +829,15 @@ type Call struct {
 	// Error A failed Call's embedded problem. Its `type` is the failure code
 	// the Call ended on, e.g. `identity_mismatch` when a supplied
 	// credential's verified identity
-	// lies outside the Caller's declared organisation identities. The
-	// detail names the credential fingerprint, never the foreign
-	// identity.
+	// lies outside the Caller's declared organisation identities, or
+	// `unsupported_by_worker` when a worker cannot run the stored
+	// request a later wave wrote. The `detail` is prose; for
+	// `unsupported_by_worker` it names the reason class
+	// (`unknown_member`, `delivery`, or `block_kind`), a set that is
+	// open: clients must tolerate new classes. The Call ends
+	// `ambiguous` instead when an earlier Attempt may have executed.
+	// For `identity_mismatch`, the detail names the
+	// credential fingerprint, never the foreign identity.
 	Error *Problem `json:"error,omitempty"`
 
 	// Flags What the Call degraded. `degraded_rung` marks a capability skip of
@@ -849,11 +873,26 @@ type Call struct {
 	// it with an Instance-HMAC pseudonym.
 	Principal *string `json:"principal,omitempty"`
 
-	// Request The stored request body, returned only on the content path
-	// (`?content=true`). It is the Caller's own JSON request as accepted,
-	// and it never appears on a metadata read.
-	Request  interface{} `json:"request,omitempty"`
-	Resolved Resolved    `json:"resolved"`
+	// Request The stored request in Gearbox's internal shape
+	// (`model_request.Messages[].Blocks[]`), returned only on the content
+	// path (`?content=true`). An `image` or `document` block keeps its
+	// accepted members: a `base64` source keeps the Caller's `Data` as
+	// accepted, while an `s3` source is shown as the reference member
+	// `source` (`{"type":"s3","media_type":"...","uri":"...","version_id":"...","sha256":"..."}`,
+	// only the non-empty fields) and never the fetched bytes. Unknown or
+	// wrong-typed members are dropped; a block carrying one becomes a
+	// placeholder object with `Kind` (the original kind string, or
+	// `unknown`), `Placeholder: true`, and the string members `MediaType`,
+	// `SHA256`, `S3URI` and `S3VersionID` when the stored block carried
+	// them; a placeholder never carries inline data. It never appears on a
+	// metadata read. Absent when `request_unavailable` is true.
+	Request interface{} `json:"request,omitempty"`
+
+	// RequestUnavailable The Call's stored request was present but could not be parsed or
+	// had no locatable model_request, so it is withheld: the metadata is
+	// answered without `request`. Content reads only.
+	RequestUnavailable *bool    `json:"request_unavailable,omitempty"`
+	Resolved           Resolved `json:"resolved"`
 
 	// ResultExpired The Call succeeded but its sealed response outlived the Replay
 	// window: the metadata is answered and the result never comes back.
@@ -1052,28 +1091,54 @@ type Capabilities struct {
 	Thinking     bool `json:"thinking"`
 }
 
-// ContentBlock defines model for ContentBlock.
+// ContentBlock One block in a message or system prompt. `type` selects the members that
+// carry it; unknown members are refused with `400 request_invalid`.
+// `image` and `document` blocks are accepted in `user` messages and inside
+// `tool_result.content_blocks` (carrying `source` and optional `cache`);
+// they are refused with `400 unsupported` in `system` and `assistant`
+// turns.
 type ContentBlock struct {
-	// Cache A cache breakpoint on a block. An empty object is the provider's default lifetime.
-	Cache     *CacheMarker            `json:"cache,omitempty"`
-	Content   *string                 `json:"content,omitempty"`
-	Data      *string                 `json:"data,omitempty"`
-	Id        *string                 `json:"id,omitempty"`
-	Input     *map[string]interface{} `json:"input,omitempty"`
-	IsError   *bool                   `json:"is_error,omitempty"`
-	Name      *string                 `json:"name,omitempty"`
-	Signature *string                 `json:"signature,omitempty"`
-	Text      *string                 `json:"text,omitempty"`
-	Thinking  *string                 `json:"thinking,omitempty"`
-	ToolUseId *string                 `json:"tool_use_id,omitempty"`
+	// Cache Optional cache breakpoint on the block. Supported on `text`,
+	// `tool_use`, `tool_result`, `image` and `document` blocks (including
+	// nested blocks inside `tool_result.content_blocks`); stripped on
+	// Rungs that do not declare `cache_breakpoints`.
+	Cache *CacheMarker `json:"cache,omitempty"`
 
-	// Type `image` and `document` are reserved for a later release and refused
-	// with `400 unsupported`.
+	// Content Plain-text content of a `tool_result` block. Mutually exclusive with
+	// `content_blocks`.
+	Content *string `json:"content,omitempty"`
+
+	// ContentBlocks Structured content blocks of a `tool_result` block (`text`, `image`
+	// and `document` blocks). Mutually exclusive with `content`.
+	ContentBlocks *[]ContentBlock `json:"content_blocks,omitempty"`
+
+	// Data Opaque provider payload on a `redacted_thinking` block.
+	Data    *string                 `json:"data,omitempty"`
+	Id      *string                 `json:"id,omitempty"`
+	Input   *map[string]interface{} `json:"input,omitempty"`
+	IsError *bool                   `json:"is_error,omitempty"`
+
+	// Name The tool name on a `tool_use` block.
+	Name      *string `json:"name,omitempty"`
+	Signature *string `json:"signature,omitempty"`
+
+	// Source Media payload source on an `image` or `document` block (subject to
+	// the Instance and Caller per-block byte, per-request byte and block
+	// count limits).
+	Source    *MediaSource `json:"source,omitempty"`
+	Text      *string      `json:"text,omitempty"`
+	Thinking  *string      `json:"thinking,omitempty"`
+	ToolUseId *string      `json:"tool_use_id,omitempty"`
+
+	// Type Block kind. `image` and `document` are accepted in `user` messages
+	// and in `tool_result.content_blocks`, and refused with
+	// `400 unsupported` in `system` and `assistant` turns.
 	Type ContentBlockType `json:"type"`
 }
 
-// ContentBlockType `image` and `document` are reserved for a later release and refused
-// with `400 unsupported`.
+// ContentBlockType Block kind. `image` and `document` are accepted in `user` messages
+// and in `tool_result.content_blocks`, and refused with
+// `400 unsupported` in `system` and `assistant` turns.
 type ContentBlockType string
 
 // ContentRead One stored-content read: who read whose Call, which parts and from
@@ -1204,6 +1269,43 @@ type LocalFix struct {
 	Pointer string `json:"pointer"`
 }
 
+// MediaSource Media payload source for an `image` or `document` block. Unknown members
+// are refused with `400 request_invalid`.
+type MediaSource struct {
+	// Data Standard padded base64-encoded bytes without whitespace or a
+	// data-URI prefix. Required when `type` is `base64`; refused when
+	// `type` is `s3`.
+	Data *string `json:"data,omitempty"`
+
+	// MediaType IANA media type of the image or document payload. Supported types
+	// are declared per Deployment; unsupported types are refused with
+	// `400 unsupported`.
+	MediaType string `json:"media_type"`
+
+	// Sha256 Lowercase hex SHA-256 digest of the accepted bytes, present on
+	// `type: s3` blocks in stored-content reads. Refused on request input
+	// with `400 request_invalid`.
+	Sha256 *string `json:"sha256,omitempty"`
+
+	// Type Source transport kind: `base64` for inline bytes or `s3` for an
+	// allowlisted S3 object. OPEN: clients pass unknown values through.
+	Type MediaSourceType `json:"type"`
+
+	// Uri S3 object URI (`s3://bucket/prefix/key`) under one of the Caller's
+	// allowlisted bucket/prefix entries. Required when `type` is `s3`;
+	// refused when `type` is `base64`.
+	Uri *string `json:"uri,omitempty"`
+
+	// VersionId Optional S3 object version identifier on `type: s3` requests. Echoed
+	// with the resolved object version on stored-content reads; refused
+	// when `type` is `base64`.
+	VersionId *string `json:"version_id,omitempty"`
+}
+
+// MediaSourceType Source transport kind: `base64` for inline bytes or `s3` for an
+// allowlisted S3 object. OPEN: clients pass unknown values through.
+type MediaSourceType string
+
 // Message defines model for Message.
 type Message struct {
 	Content []ContentBlock `json:"content"`
@@ -1246,14 +1348,20 @@ type OperatorAlias struct {
 type OperatorCapabilities struct {
 	CacheBreakpoints bool `json:"cache_breakpoints"`
 	ContextWindow    int  `json:"context_window"`
-	Documents        bool `json:"documents"`
-	ForcedToolChoice bool `json:"forced_tool_choice"`
-	Images           bool `json:"images"`
-	MaxOutput        int  `json:"max_output"`
-	NativeSchema     bool `json:"native_schema"`
-	Sampling         bool `json:"sampling"`
-	Streaming        bool `json:"streaming"`
-	Thinking         bool `json:"thinking"`
+
+	// DocumentMediaTypes Declared document media types served by this Deployment.
+	DocumentMediaTypes *[]string `json:"document_media_types,omitempty"`
+	Documents          bool      `json:"documents"`
+	ForcedToolChoice   bool      `json:"forced_tool_choice"`
+
+	// ImageMediaTypes Declared image media types served by this Deployment.
+	ImageMediaTypes *[]string `json:"image_media_types,omitempty"`
+	Images          bool      `json:"images"`
+	MaxOutput       int       `json:"max_output"`
+	NativeSchema    bool      `json:"native_schema"`
+	Sampling        bool      `json:"sampling"`
+	Streaming       bool      `json:"streaming"`
+	Thinking        bool      `json:"thinking"`
 }
 
 // OperatorCatalog The catalog this replica booted with, plus the runtime rows shared

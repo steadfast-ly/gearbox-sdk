@@ -26,7 +26,7 @@ def _constant_name(value: str) -> str:
 
 
 class OpenEnum(str):
-    """A response enum the server may extend: an unknown value is kept."""
+    """An enum the contract marks open: an unknown value is kept."""
 
     _KNOWN_VALUES: ClassVar[frozenset[str]] = frozenset()
 
@@ -89,6 +89,12 @@ class ContentBlockType(StrEnum):
     REDACTED_THINKING = "redacted_thinking"
     IMAGE = "image"
     DOCUMENT = "document"
+
+
+class MediaSourceType(OpenEnum):
+    _KNOWN_VALUES = frozenset({"base64", "s3"})
+    BASE64: ClassVar[MediaSourceType]
+    S3: ClassVar[MediaSourceType]
 
 
 class CacheMarkerTtl(StrEnum):
@@ -371,6 +377,8 @@ class Message(BaseModel):
 
 
 class ContentBlock(BaseModel):
+    """One block in a message or system prompt."""
+
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     type: ContentBlockType
@@ -380,11 +388,26 @@ class ContentBlock(BaseModel):
     input: dict[str, Any] | None = Field(default=None)
     tool_use_id: str | None = Field(default=None)
     content: str | None = Field(default=None)
+    content_blocks: list[ContentBlock] | None = Field(default=None)
     is_error: bool | None = Field(default=None)
     thinking: str | None = Field(default=None)
     signature: str | None = Field(default=None)
     data: str | None = Field(default=None)
+    source: MediaSource | None = Field(default=None)
     cache: CacheMarker | None = Field(default=None)
+
+
+class MediaSource(BaseModel):
+    """Media payload source for an `image` or `document` block."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    type: MediaSourceType
+    media_type: str
+    data: str | None = Field(default=None)
+    uri: str | None = Field(default=None)
+    version_id: str | None = Field(default=None)
+    sha256: str | None = Field(default=None)
 
 
 class CacheMarker(BaseModel):
@@ -421,6 +444,7 @@ class Call(BaseModel):
     error: Annotated[GearboxError | None, BeforeValidator(_coerce_problem)] = Field(default=None)
     content: list[ResponseBlock] | None = Field(default=None)
     request: Any | None = Field(default=None)
+    request_unavailable: bool | None = Field(default=None)
     caller: str | None = Field(default=None)
     session: str | None = Field(default=None)
     principal: str | None = Field(default=None)
@@ -836,6 +860,8 @@ class OperatorCapabilities(BaseModel):
     thinking: bool
     images: bool
     documents: bool
+    image_media_types: list[str] | None = Field(default=None)
+    document_media_types: list[str] | None = Field(default=None)
     cache_breakpoints: bool
     streaming: bool
     sampling: bool
@@ -970,6 +996,7 @@ for _model in (
     DeploymentRef,
     Message,
     ContentBlock,
+    MediaSource,
     CacheMarker,
     Tool,
     Call,
@@ -1057,6 +1084,8 @@ __all__ = (
     "FragmentFix",
     "Fragments",
     "LocalFix",
+    "MediaSource",
+    "MediaSourceType",
     "Message",
     "MessageRole",
     "ModelRef",
