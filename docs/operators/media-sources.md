@@ -119,9 +119,9 @@ example an EKS ServiceAccount role) needs two grants:
 
 - **S3**: `s3:GetObject` and `s3:GetObjectVersion` on each allowlisted
   bucket/prefix, for example `arn:aws:s3:::example-bucket/media/*`.
-- **KMS**, for objects encrypted with SSE-KMS: `kms:Decrypt` and
-  `kms:GenerateDataKey` on the CMK, scoped with `kms:ViaService` to the S3
-  regional endpoint (`s3.<region>.amazonaws.com`).
+- **KMS**, for objects encrypted with SSE-KMS: `kms:Decrypt` only, on the
+  CMK, scoped with `kms:ViaService` to the S3 regional endpoint
+  (`s3.<region>.amazonaws.com`).
 
 ```json
 {
@@ -134,7 +134,7 @@ example an EKS ServiceAccount role) needs two grants:
     },
     {
       "Effect": "Allow",
-      "Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+      "Action": ["kms:Decrypt"],
       "Resource": "arn:aws:kms:us-east-1:111122223333:key/<key-id>",
       "Condition": {
         "StringEquals": {"kms:ViaService": "s3.us-east-1.amazonaws.com"}
@@ -166,8 +166,8 @@ actions on the allowlisted prefix:
 }
 ```
 
-The KMS key policy grants `kms:Decrypt` and `kms:GenerateDataKey` to the same
-role, again with the `kms:ViaService` condition for the bucket's region. The
+The KMS key policy grants `kms:Decrypt` to the same role, again with the
+`kms:ViaService` condition for the bucket's region. The
 `owner_account` in the Caller's `s3_sources` entry must be the bucket's own
 account id; `ExpectedBucketOwner` checks it on every read.
 
