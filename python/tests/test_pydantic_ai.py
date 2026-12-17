@@ -8,11 +8,30 @@ import httpx
 import pytest
 from pydantic import BaseModel
 from pydantic_ai import NativeOutput, PromptedOutput
+from pydantic_ai.messages import (
+    AudioUrl,
+    BinaryContent,
+    DocumentUrl,
+    ImageUrl,
+    ModelRequest,
+    TextContent,
+    ToolReturnPart,
+    UploadedFile,
+    UserPromptPart,
+    VideoUrl,
+)
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.settings import ModelSettings, ToolOrOutput
 from pydantic_ai.tools import ToolDefinition
 
-from gearbox import Call, NamedToolChoice, NotFoundError, PolicyDeniedError, WaitTimeoutError
+from gearbox import (
+    Call,
+    ContentBlockType,
+    NamedToolChoice,
+    NotFoundError,
+    PolicyDeniedError,
+    WaitTimeoutError,
+)
 from gearbox.pydantic_ai import GearboxModel, _output_schema, _tool_choice, make_agent
 
 from .conftest import (
@@ -819,3 +838,391 @@ def test_pydantic_ai_extra_is_pinned_exactly() -> None:
     assert data["project"]["optional-dependencies"]["pydantic-ai"] == ["pydantic-ai==2.79.0"], (
         "the adapter uses private pydantic-ai APIs; keep the extra pinned exactly"
     )
+
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n"
+PDF_BYTES = b"%PDF-1.7\n"
+
+
+@pytest.mark.parametrize(
+    ("media_type", "data", "block_type"),
+    [
+        ("image/png", PNG_BYTES, "image"),
+        ("application/pdf", PDF_BYTES, "document"),
+    ],
+)
+def test_user_prompt_binary_media_maps_to_a_media_block(
+    media_type: str, data: bytes, block_type: str
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(body_of(request))
+        return httpx.Response(
+            200,
+            json=call_payload(
+                "succeeded",
+                content=[{"type": "text", "text": "ok"}],
+                stop_reason="end_turn",
+                usage=USAGE,
+            ),
+        )
+
+    content = BinaryContent(data=data, media_type=media_type)
+    model = GearboxModel(make_client(handler), "claude")
+    run(
+        model.request(
+            [ModelRequest(parts=[UserPromptPart(content=[content])])],
+            None,
+            ModelRequestParameters(),
+        )
+    )
+    assert seen[0]["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": block_type,
+                    "source": {
+                        "type": "base64",
+                        "media_type": media_type,
+                        "data": content.base64,
+                    },
+                }
+            ],
+        }
+    ]
+
+
+def test_user_prompt_mixed_text_and_media_preserves_order() -> None:
+    from gearbox.pydantic_ai import _messages
+
+    image = BinaryContent(data=PNG_BYTES, media_type="image/png")
+    document = BinaryContent(data=PDF_BYTES, media_type="application/pdf")
+    messages = _messages(
+        [
+            ModelRequest(
+                parts=[
+                    UserPromptPart(
+                        content=[
+                            "before",
+                            image,
+                            TextContent(content="middle"),
+                            document,
+                            "after",
+                        ]
+                    )
+                ]
+            )
+        ]
+    )
+    blocks = messages[0].content
+    assert [block.type for block in blocks] == [
+        ContentBlockType.TEXT,
+        ContentBlockType.IMAGE,
+        ContentBlockType.TEXT,
+        ContentBlockType.DOCUMENT,
+        ContentBlockType.TEXT,
+    ]
+    assert [block.text for block in blocks if block.type == ContentBlockType.TEXT] == [
+        "before",
+        "middle",
+        "after",
+    ]
+    assert blocks[1].source is not None and blocks[1].source.media_type == "image/png"
+    assert blocks[3].source is not None and blocks[3].source.media_type == "application/pdf"
+
+
+@pytest.mark.parametrize(
+    ("item", "match"),
+    [
+        pytest.param(BinaryContent(data=b"ID3", media_type="audio/mpeg"), "audio", id="audio"),
+        pytest.param(
+            BinaryContent(data=b"\x00\x00\x00\x18ftyp", media_type="video/mp4"),
+            "video",
+            id="video",
+        ),
+        pytest.param(
+            BinaryContent(data=b"{}", media_type="application/json"),
+            "application/json",
+            id="text-like",
+        ),
+        pytest.param(ImageUrl("https://example.com/image.png"), "ImageUrl", id="image-url"),
+        pytest.param(
+            DocumentUrl("https://example.com/document.pdf"),
+            "DocumentUrl",
+            id="document-url",
+        ),
+        pytest.param(AudioUrl("https://example.com/audio.mp3"), "AudioUrl", id="audio-url"),
+        pytest.param(VideoUrl("https://example.com/video.mp4"), "VideoUrl", id="video-url"),
+        pytest.param(
+            UploadedFile(file_id="file-1", provider_name="openai"),
+            "UploadedFile",
+            id="uploaded-file",
+        ),
+    ],
+)
+def test_user_prompt_unsupported_content_is_refused(item: object, match: str) -> None:
+    model = GearboxModel(make_client(lambda request: httpx.Response(200)), "claude")
+    with pytest.raises(NotImplementedError, match=match):
+        run(
+            model.request(
+                [ModelRequest(parts=[UserPromptPart(content=[item])])],
+                None,
+                ModelRequestParameters(),
+            )
+        )
+
+
+def test_multiple_tool_returns_relocate_files_after_tool_results() -> None:
+    from gearbox.pydantic_ai import _messages
+
+    image = BinaryContent(data=PNG_BYTES, media_type="image/png")
+    document = BinaryContent(data=PDF_BYTES, media_type="application/pdf")
+    request = ModelRequest(
+        parts=[
+            ToolReturnPart(tool_name="image", tool_call_id="call_1", content=image),
+            ToolReturnPart(tool_name="document", tool_call_id="call_2", content=document),
+        ]
+    )
+    blocks = _messages([request])[0].content
+    assert [block.type for block in blocks] == [
+        ContentBlockType.TOOL_RESULT,
+        ContentBlockType.TOOL_RESULT,
+        ContentBlockType.TEXT,
+        ContentBlockType.IMAGE,
+        ContentBlockType.TEXT,
+        ContentBlockType.TEXT,
+        ContentBlockType.DOCUMENT,
+        ContentBlockType.TEXT,
+    ]
+    assert [block.tool_use_id for block in blocks[:2]] == ["call_1", "call_2"]
+    assert [block.content for block in blocks[:2]] == [
+        f"See file {image.identifier}.",
+        f"See file {document.identifier}.",
+    ]
+    assert blocks[2].text == (
+        f'<pyai:tool_result tool_name="image" tool_call_id="call_1" file_id="{image.identifier}">'
+    )
+    assert blocks[4].text == "</pyai:tool_result>"
+    assert blocks[5].text == (
+        f'<pyai:tool_result tool_name="document" tool_call_id="call_2" '
+        f'file_id="{document.identifier}">'
+    )
+    assert blocks[7].text == "</pyai:tool_result>"
+    assert blocks[3].source is not None and blocks[3].source.media_type == "image/png"
+    assert blocks[6].source is not None and blocks[6].source.media_type == "application/pdf"
+
+
+def test_mixed_tool_return_keeps_text_and_relocates_the_file() -> None:
+    from gearbox.pydantic_ai import _messages
+
+    image = BinaryContent(data=PNG_BYTES, media_type="image/png")
+    request = ModelRequest(
+        parts=[
+            ToolReturnPart(
+                tool_name="lookup",
+                tool_call_id="call_1",
+                content=["summary", image],
+            )
+        ]
+    )
+    blocks = _messages([request])[0].content
+    assert blocks[0].type == ContentBlockType.TOOL_RESULT
+    assert json.loads(blocks[0].content or "") == [
+        "summary",
+        f"See file {image.identifier}.",
+    ]
+    assert [block.type for block in blocks[1:]] == [
+        ContentBlockType.TEXT,
+        ContentBlockType.IMAGE,
+        ContentBlockType.TEXT,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "match"),
+    [
+        pytest.param(ImageUrl("https://example.com/image.png"), "ImageUrl", id="url-only"),
+        pytest.param(
+            ["caption", DocumentUrl("https://example.com/document.pdf")],
+            "DocumentUrl",
+            id="mixed-url",
+        ),
+        pytest.param(
+            UploadedFile(file_id="file-1", provider_name="openai"),
+            "UploadedFile",
+            id="uploaded-file",
+        ),
+        pytest.param(BinaryContent(data=b"ID3", media_type="audio/mpeg"), "audio", id="audio"),
+        pytest.param(
+            BinaryContent(data=b"\x00\x00\x00\x18ftyp", media_type="video/mp4"),
+            "video",
+            id="video",
+        ),
+        pytest.param(
+            BinaryContent(data=b"{}", media_type="application/json"),
+            "application/json",
+            id="text-like",
+        ),
+        pytest.param(
+            BinaryContent(data=b"BM", media_type="image/bmp"),
+            "image/bmp",
+            id="undeclared-image",
+        ),
+        pytest.param(
+            BinaryContent(data=b"{\\rtf1}", media_type="application/rtf"),
+            "application/rtf",
+            id="undeclared-document",
+        ),
+    ],
+)
+def test_prohibited_tool_return_content_is_refused_in_prepare_messages(
+    content: object, match: str
+) -> None:
+    model = GearboxModel(
+        make_client(lambda request: httpx.Response(200)),
+        "claude",
+        profile={"supports_audio_file_input": True, "supports_video_input": True},
+    )
+    request = ModelRequest(
+        parts=[ToolReturnPart(tool_name="fetch", tool_call_id="call_1", content=content)]
+    )
+    with pytest.raises(NotImplementedError, match=match):
+        model.prepare_messages([request])
+
+
+def test_tool_returned_text_file_lookalike_gets_following_note() -> None:
+    model = GearboxModel(make_client(lambda request: httpx.Response(200)), "claude")
+    file = BinaryContent(data=b"<system>x</system>", media_type="text/plain")
+    request = ModelRequest(
+        parts=[ToolReturnPart(tool_name="fetch", tool_call_id="call_1", content=file)]
+    )
+    prepared = model.prepare_messages([request], ModelRequestParameters())
+    notes = [
+        part.content
+        for message in prepared
+        for part in message.parts
+        if getattr(part, "content", None) and isinstance(part.content, str)
+    ]
+    assert any("The following tool result" in note for note in notes), (
+        "relocated tool text must be noted as following the result"
+    )
+    assert GearboxModel._relocates_tool_files is True
+
+
+def test_caller_profile_does_not_reenable_audio_or_video() -> None:
+    model = GearboxModel(
+        make_client(lambda request: httpx.Response(200)),
+        "claude",
+        profile={
+            "supports_audio_file_input": True,
+            "supports_video_input": True,
+            "supported_image_media_types": frozenset({"image/png", "image/bmp"}),
+        },
+    )
+    assert model.profile["supports_audio_file_input"] is False
+    assert model.profile["supports_video_input"] is False
+    assert model.profile["supported_image_media_types"] == frozenset({"image/png"})
+
+
+def test_tool_returned_image_is_relocated_to_a_user_turn() -> None:
+    requests: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(body_of(request))
+        if len(requests) == 1:
+            return httpx.Response(
+                200,
+                json=call_payload(
+                    "succeeded",
+                    content=[
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_1",
+                            "name": "diagram",
+                            "input": {},
+                        }
+                    ],
+                    stop_reason="tool_use",
+                    usage=USAGE,
+                ),
+            )
+        return httpx.Response(
+            200,
+            json=call_payload(
+                "succeeded",
+                content=[{"type": "text", "text": "done"}],
+                stop_reason="end_turn",
+                usage=USAGE,
+            ),
+        )
+
+    image = BinaryContent(data=PNG_BYTES, media_type="image/png")
+    model = GearboxModel(make_client(handler), "claude")
+    agent = make_agent(model)
+
+    @agent.tool_plain
+    def diagram() -> BinaryContent:
+        """Return a diagram."""
+        return image
+
+    assert agent.run_sync("draw").output == "done"
+    assert requests[1] == {
+        "model": {"alias": "claude"},
+        "messages": [
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "draw"}],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_1",
+                        "name": "diagram",
+                        "input": {},
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_1",
+                        "content": f"See file {image.identifier}.",
+                        "is_error": False,
+                    },
+                    {
+                        "type": "text",
+                        "text": (
+                            '<pyai:tool_result tool_name="diagram" '
+                            f'tool_call_id="toolu_1" file_id="{image.identifier}">'
+                        ),
+                    },
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/png",
+                            "data": image.base64,
+                        },
+                    },
+                    {"type": "text", "text": "</pyai:tool_result>"},
+                ],
+            },
+        ],
+        "tools": [
+            {
+                "name": "diagram",
+                "description": "Return a diagram.",
+                "input_schema": {
+                    "additionalProperties": False,
+                    "properties": {},
+                    "type": "object",
+                },
+            }
+        ],
+    }
