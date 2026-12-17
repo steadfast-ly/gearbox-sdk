@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.server
 import json
@@ -26,6 +27,8 @@ from gearbox import (
     ContentBlock,
     ContentBlockType,
     GearboxError,
+    MediaSource,
+    MediaSourceType,
     Message,
     MessageRole,
 )
@@ -36,6 +39,11 @@ BULK_KEY_ENV = "GEARBOX_KEY_BULK"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ACCEPT_EXAMPLE = REPO_ROOT / "docs/reference/api/examples/acceptCall.json"
 _PLACEHOLDER = re.compile(r"<[^<>]+>")
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\ncontract-png"
+PDF_BYTES = b"%PDF-1.7\ncontract-pdf\n"
+GIF_BYTES = b"GIF89a-contract"
+BMP_BYTES = b"BM-contract"
 
 
 def url() -> str:
@@ -90,6 +98,34 @@ def text_request(text: str) -> CallRequest:
             Message(
                 role=MessageRole.USER,
                 content=[ContentBlock(type=ContentBlockType.TEXT, text=text)],
+            )
+        ],
+    )
+
+
+def base64_source(media_type: str, data: bytes) -> MediaSource:
+    return MediaSource(
+        type=MediaSourceType.BASE64,
+        media_type=media_type,
+        data=base64.b64encode(data).decode("ascii"),
+    )
+
+
+def image_block(data: bytes = PNG_BYTES, media_type: str = "image/png") -> ContentBlock:
+    return ContentBlock(type=ContentBlockType.IMAGE, source=base64_source(media_type, data))
+
+
+def document_block(data: bytes = PDF_BYTES, media_type: str = "application/pdf") -> ContentBlock:
+    return ContentBlock(type=ContentBlockType.DOCUMENT, source=base64_source(media_type, data))
+
+
+def media_request(text: str, *blocks: ContentBlock) -> CallRequest:
+    return CallRequest(
+        model=AliasRef(alias=MODEL_ALIAS),
+        messages=[
+            Message(
+                role=MessageRole.USER,
+                content=[ContentBlock(type=ContentBlockType.TEXT, text=text), *blocks],
             )
         ],
     )
