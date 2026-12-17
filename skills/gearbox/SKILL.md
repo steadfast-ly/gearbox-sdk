@@ -231,6 +231,78 @@ ingress also needs the CA bundle with a static key. See
 https://steadfast-ly.github.io/gearbox-sdk/guides/kubernetes/ and
 https://steadfast-ly.github.io/gearbox-sdk/guides/private-ca/ .
 
+## Images and documents
+
+An `image` or `document` content block carries a `source`: either `base64`
+with `media_type` and `data`, or `s3` with `media_type`, `uri` and optional
+`version_id`. Media blocks are accepted in `user` messages and inside a
+`tool_result`'s `content_blocks`; they are refused `400 unsupported` in
+`system` and `assistant`. A `tool_result` carries either `content` or
+`content_blocks`, never both.
+
+Media works only on an Instance whose operator turned it on. On an Instance
+with media off, a block carrying `source` answers `400 request_invalid` with
+detail `/source: unknown field`, a `tool_result` with `content_blocks` answers
+`/content_blocks: unknown field`, and a bare `image` or `document` block with
+no `source` answers `400 unsupported` (`blocks are reserved for wave 3`). An
+S3 source is permitted only under the Caller's `s3_sources` allowlist and is
+read by the Instance; allowlist, missing object/version, bucket-owner, access,
+region, KMS, requester-pays and SSE-C failures answer `422 source_unavailable`
+at `/source/uri`. Do not fetch a Caller URL or reuse a provider file id: send
+bytes as base64 or an allowlisted S3 reference. See
+https://steadfast-ly.github.io/gearbox-sdk/concepts/media/ and
+https://steadfast-ly.github.io/gearbox-sdk/operators/media-sources/ .
+
+Go builds a source with `gearbox.Base64Source(mediaType, data)` or
+`gearbox.S3Source(mediaType, uri)` (set `VersionId` on the returned value) and
+wraps it with `gearbox.ImageBlock(src)` or `gearbox.DocumentBlock(src)`. Python
+uses the generated `MediaSource` and `ContentBlock` models:
+
+```python
+from gearbox import MediaSource
+
+media_image = ContentBlock(
+    type="image",
+    source=MediaSource(
+        type="base64",
+        media_type="image/png",
+        data="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    ),
+)
+media_report = ContentBlock(
+    type="document",
+    source=MediaSource(
+        type="s3",
+        media_type="application/pdf",
+        uri="s3://example-bucket/media/report.pdf",
+    ),
+)
+media_request = CallRequest(
+    model={"alias": alias},
+    messages=[
+        Message(
+            role="user",
+            content=[
+                ContentBlock(type="text", text="Summarise this report."),
+                media_report,
+                media_image,
+            ],
+        )
+    ],
+)
+```
+
+In pydantic-ai, `GearboxModel` maps `BinaryContent` with an image or document
+media type to a base64 `image` or `document` block in user prompts and tool
+returns. A tool return's text becomes the `tool_result` block and its files
+become image/document blocks in a user turn placed after the request's tool
+results, with a framing caption naming the file. The adapter raises
+`NotImplementedError` for `ImageUrl`, `DocumentUrl`, `AudioUrl`, `VideoUrl` and
+`UploadedFile` (Gearbox never fetches a Caller URL), audio and video
+`BinaryContent`, and text-like `BinaryContent` outside the nine document
+types; other image/document types in user prompts go to Gearbox and are
+refused `400 unsupported`.
+
 ## Rules that prevent expensive mistakes
 
 - **One idempotency key per new Call.** The SDK generates a key when none is
@@ -278,3 +350,6 @@ https://steadfast-ly.github.io/gearbox-sdk/problems/ .
 
 - On `401 unauthenticated` or `403 forbidden`, ask the human to check the
   credential, admission and scopes.
+- On `422 source_unavailable`, check the S3 URI, version and the Caller's
+  allowlist and permissions; see
+  https://steadfast-ly.github.io/gearbox-sdk/operators/media-sources/ .

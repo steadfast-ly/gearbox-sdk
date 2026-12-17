@@ -41,6 +41,97 @@ on its last path segment, the code. Each code has a page under
 [unauthenticated](../problems/unauthenticated.md). Do not branch on the whole
 URI, `title`, or `detail`.
 
+## Images and documents
+
+An `image` or `document` content block carries a `source`: either `base64`
+with `media_type` and `data`, or `s3` with `media_type`, `uri` and optional
+`version_id`. Media blocks are accepted in `user` message content and inside a
+`tool_result`'s `content_blocks`; they are refused `400 unsupported` in
+`system` and `assistant`. A `tool_result` carries either `content` or
+`content_blocks`, never both.
+
+Media works only on an Instance whose operator turned it on. On an Instance
+with media off, a block carrying `source` answers `400 request_invalid` with
+detail `/source: unknown field`, a `tool_result` with `content_blocks` answers
+`/content_blocks: unknown field`, and a bare `image` or `document` block with
+no `source` answers `400 unsupported` (`blocks are reserved for wave 3`). An
+S3 source must be under the Caller's `s3_sources` allowlist; an allowlist,
+access denied (`403`), KMS, region or bucket-owner failure answers
+`422 source_unavailable` at
+`/source/uri`. See [Images and documents](../concepts/media.md) and [S3 media
+sources](../operators/media-sources.md).
+
+### Inline base64 image
+
+```bash
+export GBX_URL="https://gearbox.example.com"
+export GBX_ALIAS="chat"
+export GBX_API_KEY=[REDACTED:contexted]
+
+KEY=[REDACTED:env-line]
+
+curl -sS "$GBX_URL/v1/calls" \
+  -H "Authorization: Bearer $GBX_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $KEY" \
+  --cacert "$GBX_CA_FILE" \
+  -d '{
+    "model": {"alias": "'"$GBX_ALIAS"'"},
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {"type": "text", "text": "What is in this image?"},
+          {
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/png",
+              "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            }
+          }
+        ]
+      }
+    ]
+  }'
+```
+
+### S3 document
+
+```bash
+export GBX_URL="https://gearbox.example.com"
+export GBX_ALIAS="chat"
+export GBX_API_KEY=[REDACTED:contexted]
+
+KEY=[REDACTED:env-line]
+
+curl -sS "$GBX_URL/v1/calls" \
+  -H "Authorization: Bearer $GBX_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $KEY" \
+  --cacert "$GBX_CA_FILE" \
+  -d '{
+    "model": {"alias": "'"$GBX_ALIAS"'"},
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "document",
+            "source": {
+              "type": "s3",
+              "media_type": "application/pdf",
+              "uri": "s3://example-bucket/media/report.pdf",
+              "version_id": "3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY+MTRCxf3vjVBH40Nr8X8gdRQBpUMLUo"
+            }
+          },
+          {"type": "text", "text": "Summarise this report."}
+        ]
+      }
+    ]
+  }'
+```
+
 ## curl
 
 The curl examples read the alias from `GBX_ALIAS` and include
@@ -351,7 +442,17 @@ async function createCall(): Promise<CreateOutcome> {
           messages: [
             {
               role: "user",
-              content: [{ type: "text", text: "Reply with one short sentence." }]
+              content: [
+                { type: "text", text: "Reply with one short sentence." },
+                {
+                  type: "image",
+                  source: {
+                    type: "base64",
+                    media_type: "image/png",
+                    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                  }
+                }
+              ]
             }
           ]
         }),

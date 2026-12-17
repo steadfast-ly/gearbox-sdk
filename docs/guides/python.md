@@ -75,6 +75,94 @@ accepted = client.create_call(request)
 print(accepted.status_code, accepted.call.state)
 ```
 
+## Images and documents
+
+An `image` or `document` block carries a `MediaSource`: `base64` with
+`media_type` and `data`, or `s3` with `media_type`, `uri` and optional
+`version_id`. Media blocks are accepted in `user` message content and inside a
+`tool_result`'s `content_blocks`; they are refused `400 unsupported` in
+`system` and `assistant`. A `tool_result` carries either `content` or
+`content_blocks`, never both.
+
+Media works only on an Instance whose operator turned it on. On an Instance
+with media off, a block carrying `source` answers `400 request_invalid` with
+detail `/source: unknown field`, a structured `tool_result` answers
+`/content_blocks: unknown field`, and a bare `image` or `document` block with
+no `source` answers `400 unsupported` (`blocks are reserved for wave 3`). An
+S3 source is permitted only under the Caller's `s3_sources` allowlist; an
+allowlist, access denied (`403`), KMS, region or bucket-owner failure answers
+`422 source_unavailable` at `/source/uri`. See [Images and
+documents](../concepts/media.md) and [S3 media
+sources](../operators/media-sources.md).
+
+```python
+from gearbox import MediaSource, Tool
+
+image = ContentBlock(
+    type="image",
+    source=MediaSource(
+        type="base64",
+        media_type="image/png",
+        data="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    ),
+)
+report = ContentBlock(
+    type="document",
+    source=MediaSource(
+        type="s3",
+        media_type="application/pdf",
+        uri="s3://example-bucket/media/report.pdf",
+        version_id="3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY+MTRCxf3vjVBH40Nr8X8gdRQBpUMLUo",
+    ),
+)
+media_request = CallRequest(
+    model={"alias": "claude"},
+    messages=[
+        Message(
+            role="user",
+            content=[
+                ContentBlock(type="text", text="What does this report say?"),
+                image,
+                report,
+            ],
+        ),
+        Message(
+            role="assistant",
+            content=[
+                ContentBlock(
+                    type="tool_use",
+                    id="call_1",
+                    name="lookup_report",
+                    input={"id": "42"},
+                )
+            ],
+        ),
+        Message(
+            role="user",
+            content=[
+                ContentBlock(
+                    type="tool_result",
+                    tool_use_id="call_1",
+                    content_blocks=[
+                        ContentBlock(type="text", text="Chart attached."),
+                        image,
+                    ],
+                )
+            ],
+        ),
+    ],
+    tools=[
+        Tool(
+            name="lookup_report",
+            description="Fetch the report.",
+            input_schema={"type": "object"},
+        )
+    ],
+)
+result = client.run(media_request)
+print(result.call.state)
+```
+
 ## Idempotency
 
 A UUIDv4 `Idempotency-Key` is generated when none is supplied. It is returned on
@@ -254,6 +342,65 @@ event loop, so cancellation reaches it too.
 
 Streaming is not part of Gearbox v1. `GearboxModel.request_stream` raises
 `NotImplementedError` with that explanation rather than pretending to stream.
+
+### Images and documents
+
+`BinaryContent` with an image or document media type maps to an `image` or
+`document` block with a base64 source in user prompts:
+
+```python
+from pydantic_ai.messages import BinaryContent
+
+png = b"\x89PNG\r\n\x1a\n"
+result = agent.run_sync(
+    ["Describe this image.", BinaryContent(data=png, media_type="image/png")]
+)
+print(result.output.title)
+```
+
+In a tool return, the returned text becomes the `tool_result` block and the
+returned files become image/document blocks in a user turn placed after the
+request's tool results, with a framing caption naming the file. Each
+provider's and Deployment's media capabilities still apply:
+
+```python
+plain_model = GearboxModel(client, "claude")
+plain_agent = make_agent(plain_model)
+
+
+@plain_agent.tool_plain
+def diagram() -> BinaryContent:
+    """Return a diagram."""
+    return BinaryContent(data=png, media_type="image/png")
+
+
+result = plain_agent.run_sync("Draw the diagram.")
+print(result.output)
+```
+
+The adapter refuses, with `NotImplementedError`, `ImageUrl`, `DocumentUrl`,
+`AudioUrl`, `VideoUrl` and `UploadedFile` (Gearbox never fetches a Caller URL),
+audio and video `BinaryContent`, and text-like `BinaryContent` outside the nine
+document types (`application/json`, `…/yaml`, `…/xml`, `text/x-*`):
+
+```python
+from pydantic_ai.messages import DocumentUrl, ImageUrl
+
+for content in [
+    ImageUrl("https://example.com/image.png"),
+    DocumentUrl("https://example.com/report.pdf"),
+]:
+    try:
+        plain_agent.run_sync(["Summarise this file.", content])
+    except NotImplementedError as error:
+        print(error)
+```
+
+In user prompts, other image or document types (such as `image/bmp` or
+`application/rtf`) go to Gearbox, which refuses unsupported types with
+`400 unsupported`; a tool return refuses any image/document type outside the
+four images and nine documents with `NotImplementedError`. See [Images and
+documents](../concepts/media.md).
 
 ## Async
 

@@ -82,6 +82,29 @@ result, err := client.CreateCall(ctx, req, gearbox.WithIdempotencyKey(key))
 The transport reuses the same key when it repeats a network error, `429` or
 `5xx`.
 
+## Images and documents
+
+`Base64Source(mediaType, data)` encodes bytes as an inline `base64` media
+source; `S3Source(mediaType, uri)` returns an `s3` source, and setting
+`VersionId` on the returned value pins an object version. `ImageBlock(src)`
+and `DocumentBlock(src)` wrap a source in an `image` or `document` block.
+
+Put those blocks in a `user` message's `Content`, or inside a `tool_result`
+block's `ContentBlocks` (`&[]gearbox.ContentBlock{...}`); `Content` and
+`ContentBlocks` are mutually exclusive on a `tool_result`. Media is accepted in
+`user` turns and `tool_result.content_blocks`, and refused `400 unsupported`
+in `system` and `assistant`. Media works only on an Instance whose operator
+turned it on: on an Instance with media off, a block with `source` answers
+`400 request_invalid` (`/source: unknown field`), a structured tool result
+answers `/content_blocks: unknown field`, and a bare `image` or `document`
+block with no `source` answers `400 unsupported`. S3 sources are read by the
+Instance under the Caller's allowlist; allowlist, access denied (`403`), KMS,
+region and owner problems are `422 source_unavailable`. See [Images and
+documents](../concepts/media.md), [S3 media
+sources](../operators/media-sources.md), the compiled media example in
+[Adopting Gearbox](adopting.md), and `Example_media` in
+[`gearbox/example_test.go`](https://github.com/steadfast-ly/gearbox-sdk/blob/main/gearbox/example_test.go).
+
 ## Wait for a Call
 
 `WaitCall` polls `GET /v1/calls/{id}` until the Call reaches a terminal state.
