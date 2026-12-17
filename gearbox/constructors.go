@@ -1,5 +1,7 @@
 package gearbox
 
+import "encoding/base64"
+
 // Alias returns a ModelRef naming a Caller alias.
 func Alias(name string) ModelRef {
 	var m ModelRef
@@ -75,6 +77,36 @@ func ToolChoiceName(name string) CallRequestToolChoice {
 	var t CallRequestToolChoice
 	must(t.FromCallRequestToolChoiceName(CallRequestToolChoiceName{Name: name}))
 	return t
+}
+
+// Base64Source returns a base64 media source carrying data.
+func Base64Source(mediaType string, data []byte) MediaSource {
+	encoded := base64.StdEncoding.EncodeToString(data)
+	return MediaSource{
+		Type:      MediaSourceTypeBase64,
+		MediaType: mediaType,
+		Data:      &encoded,
+	}
+}
+
+// S3Source returns an S3 media source for uri. Set VersionId on the returned
+// value to pin an object version.
+func S3Source(mediaType, uri string) MediaSource {
+	return MediaSource{
+		Type:      MediaSourceTypeS3,
+		MediaType: mediaType,
+		Uri:       &uri,
+	}
+}
+
+// ImageBlock returns an image block carrying src.
+func ImageBlock(src MediaSource) ContentBlock {
+	return ContentBlock{Type: ContentBlockTypeImage, Source: &src}
+}
+
+// DocumentBlock returns a document block carrying src.
+func DocumentBlock(src MediaSource) ContentBlock {
+	return ContentBlock{Type: ContentBlockTypeDocument, Source: &src}
 }
 
 func must(err error) {
