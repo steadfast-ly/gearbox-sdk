@@ -19,7 +19,8 @@ environment, and delete the old one once every environment has moved.
 | `messages` | `messages[]`: a `role` and content blocks |
 | a system prompt | `system[]`: ordered text blocks |
 | `tools` / `functions` | `tools[]`: `name`, `description`, `input_schema`, optional `strict` |
-| a tool result | a `tool_result` block carrying the `tool_use_id` |
+| a tool result | a `tool_result` block carrying the `tool_use_id`; `content_blocks` carries text, image or document blocks |
+| image or document input | an `image` or `document` block with a `source`: inline base64 or an allowlisted S3 object |
 | `response_format` or a pydantic model | `output_schema` |
 | `max_tokens` / `max_output_tokens` | `max_tokens` |
 | `temperature`, `top_p` | `temperature`, `top_p` |
@@ -29,9 +30,21 @@ environment, and delete the old one once every environment has moved.
 
 Every content block is `{"type": ...}` plus the members its type uses: `text`,
 `tool_use` (`id`, `name`, `input`), `tool_result` (`tool_use_id`, `content`,
-`is_error`), `thinking` (`thinking`, `signature`) and `redacted_thinking`
-(`data`). Images and documents are reserved for a later release and refused
-with `400 unsupported`.
+`content_blocks`, `is_error`), `thinking` (`thinking`, `signature`),
+`redacted_thinking` (`data`), and `image` or `document` (`source`), plus
+optional `cache` on `text`, `tool_use`, `tool_result`, `image` and `document`.
+
+Image and document blocks carry a `source`: `base64` with `media_type` and
+`data`, or `s3` with `media_type`, `uri` and optional `version_id`. They are
+accepted in `user` messages and inside a `tool_result`'s `content_blocks`, and
+refused `400 unsupported` in `system` and `assistant`. Media works only on an
+Instance whose operator turned it on. On an Instance with media off, a block
+carrying `source` answers `400 request_invalid` with detail
+`/source: unknown field`, a structured tool result answers `/content_blocks:
+unknown field`, and a bare `image` or `document` block with no `source` answers
+`400 unsupported` (`blocks are reserved for wave 3`). The operator enables
+media and configures the S3 allowlist, IAM, KMS and region; see [Images and
+documents](../concepts/media.md) and [S3 media sources](../operators/media-sources.md).
 
 ### Go
 
@@ -173,6 +186,139 @@ request = CallRequest(
     ],
 )
 ```
+
+
+### Images and documents
+
+Build an image or document block with the source constructors in Go or the
+generated models in Python. The compiled Go example below and the executed
+Python example send an inline image, an S3 document and a structured tool
+result:
+
+```go
+image := gearbox.ImageBlock(gearbox.Base64Source("image/png", []byte("png-bytes")))
+report := gearbox.DocumentBlock(gearbox.S3Source("application/pdf", "s3://example-bucket/media/report.pdf"))
+versionID := "3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY+MTRCxf3vjVBH40Nr8X8gdRQBpUMLUo"
+report.Source.VersionId = &versionID
+text := "What does this report say?"
+callID := "call_1"
+toolName := "lookup_report"
+description := "Fetch the report."
+toolInput := map[string]any{"id": "42"}
+chart := gearbox.ImageBlock(gearbox.Base64Source("image/png", []byte("chart-bytes")))
+toolBlocks := []gearbox.ContentBlock{
+	{Type: gearbox.ContentBlockTypeText, Text: &text},
+	chart,
+}
+request := &gearbox.CallRequest{
+	Model: gearbox.Alias("claude"),
+	Messages: []gearbox.Message{
+		{Role: gearbox.MessageRoleUser, Content: []gearbox.ContentBlock{
+			{Type: gearbox.ContentBlockTypeText, Text: &text},
+			image,
+			report,
+		}},
+		{Role: gearbox.MessageRoleAssistant, Content: []gearbox.ContentBlock{{
+			Type:  gearbox.ContentBlockTypeToolUse,
+			Id:    &callID,
+			Name:  &toolName,
+			Input: &toolInput,
+		}}},
+		{Role: gearbox.MessageRoleUser, Content: []gearbox.ContentBlock{{
+			Type:          gearbox.ContentBlockTypeToolResult,
+			ToolUseId:     &callID,
+			ContentBlocks: &toolBlocks,
+		}}},
+	},
+	Tools: &[]gearbox.Tool{{
+		Name:        "lookup_report",
+		Description: &description,
+		InputSchema: map[string]any{"type": "object"},
+	}},
+}
+result, err := client.Run(ctx, request)
+if err != nil {
+	return
+}
+fmt.Println(result.Call.State)
+```
+
+```python
+from gearbox import MediaSource, Tool
+
+image = ContentBlock(
+    type="image",
+    source=MediaSource(
+        type="base64",
+        media_type="image/png",
+        data="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    ),
+)
+report = ContentBlock(
+    type="document",
+    source=MediaSource(
+        type="s3",
+        media_type="application/pdf",
+        uri="s3://example-bucket/media/report.pdf",
+        version_id="3HL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY+MTRCxf3vjVBH40Nr8X8gdRQBpUMLUo",
+    ),
+)
+request = CallRequest(
+    model={"alias": "claude"},
+    messages=[
+        Message(
+            role="user",
+            content=[
+                ContentBlock(type="text", text="What does this report say?"),
+                image,
+                report,
+            ],
+        ),
+        Message(
+            role="assistant",
+            content=[
+                ContentBlock(
+                    type="tool_use",
+                    id="call_1",
+                    name="lookup_report",
+                    input={"id": "42"},
+                )
+            ],
+        ),
+        Message(
+            role="user",
+            content=[
+                ContentBlock(
+                    type="tool_result",
+                    tool_use_id="call_1",
+                    content_blocks=[
+                        ContentBlock(type="text", text="Chart attached."),
+                        image,
+                    ],
+                )
+            ],
+        ),
+    ],
+    tools=[
+        Tool(
+            name="lookup_report",
+            description="Fetch the report.",
+            input_schema={"type": "object"},
+        )
+    ],
+)
+result = client.run(request)
+print(result.call.state)
+```
+
+A `tool_result` carries either `content` or `content_blocks`, never both. Media
+in `content_blocks` is served only where the provider places it natively; a
+`400 unsupported` is a media type or placement Gearbox never accepts, while
+`422 capability_unavailable` is a supported type or placement no Deployment
+can serve. An S3 source outside the allowlist or that the Instance cannot read
+is `422 source_unavailable`; a malformed URI, bad bytes or an over-limit S3
+object is `400 request_invalid`. See
+[Images and documents](../concepts/media.md).
 
 ## 2. Structured output
 
@@ -366,12 +512,26 @@ Tool calls keep the normal pydantic-ai decorators. `NativeOutput` and
 `PromptedOutput` are supported. Multiple output types are not: one Gearbox Call
 carries one output schema. Streaming is not part of this version.
 
+pydantic-ai `BinaryContent` with an image or document media type maps to an
+`image` or `document` block with a base64 source, in user prompts and in tool
+returns. A tool return's text becomes the `tool_result` block and its files
+become image/document blocks in a user turn placed after the request's tool
+results, with a framing caption naming the file; each provider's and
+Deployment's media capabilities still apply. The adapter raises
+`NotImplementedError` for `ImageUrl`, `DocumentUrl`, `AudioUrl`, `VideoUrl` and
+`UploadedFile` (Gearbox never fetches a Caller URL), for audio and video
+`BinaryContent`, and for text-like `BinaryContent` outside Gearbox's nine
+document types. Other image or document types in user prompts go to the server,
+which refuses them `400 unsupported`; see [Images and documents](../concepts/media.md).
+
 ## 7. Checklist
 
 - [ ] One Caller per workload, with a token source that reads the rotated
       token file.
 - [ ] Messages mapped to content blocks; tool results carry their
-      `tool_use_id`.
+      `tool_use_id`, and media blocks use `source` in `user` messages or
+      `tool_result.content_blocks` on an Instance where the operator turned
+      media on.
 - [ ] `output_schema` replaces `response_format` and the pydantic output model.
 - [ ] `max_tokens`, `temperature`, `stop` and `thinking` mapped, or left unset
       deliberately.

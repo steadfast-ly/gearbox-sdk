@@ -39,7 +39,20 @@ Rules that are not negotiable:
    read the page at the `type` URI while writing the code, not at runtime.
    `429 budget_exceeded`: stop and report; never block until midnight inside a
    request path.
+4. Image and document blocks use `source` (inline base64 or an operator-allowlisted
+   S3 object) in `user` messages and `tool_result.content_blocks`, never in
+   `system` or `assistant`, and work only once the Instance operator turns media
+   on. In pydantic-ai, send `BinaryContent` image/document content in user
+   prompts or tool returns; the adapter refuses `ImageUrl`, `DocumentUrl`,
+   `AudioUrl`, `VideoUrl`, `UploadedFile`, audio/video `BinaryContent` and
+   text-like `BinaryContent` outside the nine document types with
+   `NotImplementedError`.
 ```
+
+The media rules above are documented in [Images and
+documents](../concepts/media.md) and, for the S3 allowlist and permissions,
+[S3 media sources](../operators/media-sources.md). The Python guide's
+pydantic-ai section shows `BinaryContent` in prompts and tool returns.
 
 ## Install the skill
 

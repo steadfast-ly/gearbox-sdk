@@ -60,6 +60,25 @@ def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         if body.get("session") == "queue-full-demo":
             return problem_response("queue_full", 429, headers={"retry-after": "2"})
+        tools = body.get("tools") or []
+        if any(tool.get("name") == "diagram" for tool in tools):
+            returned = any(
+                block.get("type") == "tool_result"
+                for message in body.get("messages", [])
+                for block in message.get("content", [])
+            )
+            if not returned:
+                return httpx.Response(
+                    200,
+                    json=call_payload(
+                        "succeeded",
+                        content=[
+                            {"type": "tool_use", "id": "toolu_1", "name": "diagram", "input": {}}
+                        ],
+                        stop_reason="tool_use",
+                        usage=USAGE,
+                    ),
+                )
         if "output_schema" in body:
             return httpx.Response(
                 200,
