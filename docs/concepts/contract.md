@@ -24,6 +24,11 @@ document marks them with `x-open-enum` rather than a JSON Schema `enum`
 constraint, so generated code types them as strings and a new server value never
 breaks a client that was built before it existed.
 
+Request enums are closed by default — an unknown value is refused at accept —
+except where the document marks one `x-open-enum`. Today that is
+`MediaSource.type` (`base64`, `s3`), so a later source kind is additive for
+clients. See [Open enums and forward compatibility](open-enums.md).
+
 ## Errors
 
 Every error is an [RFC 9457][rfc9457] problem document

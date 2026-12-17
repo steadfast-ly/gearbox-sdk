@@ -55,6 +55,14 @@ it is inside the [Replay window](retention.md). `GET /v1/calls` lists metadata
 only, filtered by time, Alias or Selector, state and tag. A list, a Session
 read and a cancel never return content.
 
+On the content path (`?content=true`) a `store` Caller's Reader also receives
+`request`, the stored request in Gearbox's internal shape. Image and document
+blocks in it show an `s3` source as a reference with its resolved `version_id`
+and `sha256`, never the fetched bytes. When the stored request cannot be parsed
+or has no locatable model request, it is withheld and the read answers
+`request_unavailable: true`. See [Retention: content and metadata](retention.md)
+and [Images and documents](media.md).
+
 ## Cancelling
 
 `DELETE /v1/calls/{id}` records a cancel intent and answers the state the Call
