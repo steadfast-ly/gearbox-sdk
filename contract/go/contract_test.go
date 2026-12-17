@@ -213,14 +213,24 @@ func cancelAndWait(t *testing.T, client *gearbox.Client, id string) {
 
 // stubCall is one provider request the reference stub answered.
 type stubCall struct {
-	Index               int      `json:"index"`
-	AuthorizationSHA256 string   `json:"authorization_sha256"`
-	Model               string   `json:"model"`
-	LastUserText        string   `json:"last_user_text"`
-	ToolNames           []string `json:"tool_names"`
-	ResponseFormatType  string   `json:"response_format_type"`
-	DelayMS             int      `json:"delay_ms"`
-	Reply               string   `json:"reply"`
+	Index               int         `json:"index"`
+	AuthorizationSHA256 string      `json:"authorization_sha256"`
+	Model               string      `json:"model"`
+	LastUserText        string      `json:"last_user_text"`
+	FinalRole           string      `json:"final_role"`
+	ToolNames           []string    `json:"tool_names"`
+	ToolResult          string      `json:"tool_result"`
+	Media               []stubMedia `json:"media"`
+	ResponseFormatType  string      `json:"response_format_type"`
+	DelayMS             int         `json:"delay_ms"`
+	Reply               string      `json:"reply"`
+}
+
+type stubMedia struct {
+	Kind      string `json:"kind"`
+	MediaType string `json:"media_type"`
+	Size      int    `json:"size"`
+	SHA256    string `json:"sha256"`
 }
 
 func stubCalls(t *testing.T) []stubCall {

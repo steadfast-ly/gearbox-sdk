@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import time
 from contextlib import suppress
@@ -13,9 +14,12 @@ import pytest
 from gearbox import AsyncClient, CallRequest, CallRequestDelivery, CallState
 from gearbox.pydantic_ai import GearboxModel, make_agent
 from pydantic_ai import NativeOutput
+from pydantic_ai.messages import BinaryContent
 
 from support import (
     MODEL_ALIAS,
+    PDF_BYTES,
+    PNG_BYTES,
     async_transport,
     make_async_client,
     marker,
@@ -44,6 +48,42 @@ def test_text() -> None:
             result = await agent.run(f"{mark} say hi")
             assert result.output == "stub answer"
             assert len(stub_calls_for(mark)) == 1, "one prompt is one model request"
+        finally:
+            await client.close()
+
+    run(scenario())
+
+
+def test_media_in_user_prompt() -> None:
+    async def scenario() -> None:
+        client = make_async_client()
+        try:
+            mark = marker("pai-media")
+            agent = make_agent(GearboxModel(client, MODEL_ALIAS))
+            result = await agent.run(
+                [
+                    f"{mark} describe",
+                    BinaryContent(data=PNG_BYTES, media_type="image/png"),
+                    BinaryContent(data=PDF_BYTES, media_type="application/pdf"),
+                ]
+            )
+            assert result.output == "stub answer"
+            records = stub_calls_for(mark)
+            assert len(records) == 1, "one prompt is one model request"
+            media = records[0]["media"]
+            assert [descriptor["kind"] for descriptor in media] == ["image", "document"]
+            assert media[0] == {
+                "kind": "image",
+                "media_type": "image/png",
+                "size": len(PNG_BYTES),
+                "sha256": hashlib.sha256(PNG_BYTES).hexdigest(),
+            }
+            assert media[1] == {
+                "kind": "document",
+                "media_type": "application/pdf",
+                "size": len(PDF_BYTES),
+                "sha256": hashlib.sha256(PDF_BYTES).hexdigest(),
+            }
         finally:
             await client.close()
 

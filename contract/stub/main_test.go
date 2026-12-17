@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -632,6 +636,73 @@ func TestToolRoundTripRecordsIDsAndResult(t *testing.T) {
 	}
 }
 
+func TestMalformedMediaDataURIIsRefused(t *testing.T) {
+	cases := []struct {
+		name    string
+		kind    string
+		content string
+	}{
+		{
+			name:    "image_url no comma",
+			kind:    "image_url",
+			content: `{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64"}}]}`,
+		},
+		{
+			name:    "image_url no base64 marker",
+			kind:    "image_url",
+			content: `{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png,AAAA"}}]}`,
+		},
+		{
+			name:    "image_url invalid base64",
+			kind:    "image_url",
+			content: `{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,***"}}]}`,
+		},
+		{
+			name:    "file no comma",
+			kind:    "file",
+			content: `{"role":"user","content":[{"type":"file","file":{"file_data":"data:application/pdf;base64"}}]}`,
+		},
+		{
+			name:    "file no base64 marker",
+			kind:    "file",
+			content: `{"role":"user","content":[{"type":"file","file":{"file_data":"data:application/pdf,AAAA"}}]}`,
+		},
+		{
+			name:    "file invalid base64",
+			kind:    "file",
+			content: `{"role":"user","content":[{"type":"file","file":{"file_data":"data:application/pdf;base64,***"}}]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := stubServer(t, time.Millisecond)
+			resp := postChat(t, srv, `{"model":"m","messages":[`+tc.content+`]}`, nil)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", resp.StatusCode)
+			}
+			var body struct {
+				Error struct {
+					Message string `json:"message"`
+					Type    string `json:"type"`
+				} `json:"error"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatalf("decode error body: %v", err)
+			}
+			if body.Error.Type != "invalid_request_error" {
+				t.Errorf("error type = %q, want invalid_request_error", body.Error.Type)
+			}
+			if !strings.Contains(body.Error.Message, tc.kind) {
+				t.Errorf("error message = %q, want it to name the %s part", body.Error.Message, tc.kind)
+			}
+			calls := callsFrom(t, srv)
+			if len(calls) != 1 || calls[0].Reply != "error" {
+				t.Fatalf("record = %+v, want one error reply", calls)
+			}
+		})
+	}
+}
+
 func TestFailMarkerIsAnOpenAIError(t *testing.T) {
 	srv := stubServer(t, time.Millisecond)
 	resp := postChat(t, srv, `{
@@ -695,6 +766,52 @@ func TestNonPostChatIsRefused(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want 405", resp.StatusCode)
+	}
+}
+
+func TestMultimodalContentRecordsDescriptors(t *testing.T) {
+	srv := stubServer(t, time.Millisecond)
+	png := []byte("\x89PNG\r\n\x1a\nstub-png")
+	pdf := []byte("%PDF-1.7\nstub-pdf\n")
+	pngB64 := base64.StdEncoding.EncodeToString(png)
+	pdfB64 := base64.StdEncoding.EncodeToString(pdf)
+	postChat(t, srv, fmt.Sprintf(`{
+		"model": "contract-model",
+		"messages": [{"role": "user", "content": [
+			{"type": "text", "text": "describe these"},
+			{"type": "image_url", "image_url": {"url": "data:image/png;base64,%s"}},
+			{"type": "file", "file": {"filename": "document-1.pdf", "file_data": "data:application/pdf;base64,%s"}}
+		]}]
+	}`, pngB64, pdfB64), nil)
+
+	calls := callsFrom(t, srv)
+	if len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
+	}
+	got := calls[0]
+	if got.LastUserText != "describe these" {
+		t.Errorf("last_user_text = %q, want the text part only", got.LastUserText)
+	}
+	if len(got.Media) != 2 {
+		t.Fatalf("media = %+v, want two descriptors", got.Media)
+	}
+	pngSum := sha256.Sum256(png)
+	pdfSum := sha256.Sum256(pdf)
+	want := []mediaDescriptor{
+		{Kind: "image", MediaType: "image/png", Size: len(png), SHA256: hex.EncodeToString(pngSum[:])},
+		{Kind: "document", MediaType: "application/pdf", Size: len(pdf), SHA256: hex.EncodeToString(pdfSum[:])},
+	}
+	for i, descriptor := range want {
+		if got.Media[i] != descriptor {
+			t.Errorf("media[%d] = %+v, want %+v", i, got.Media[i], descriptor)
+		}
+	}
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal record: %v", err)
+	}
+	if strings.Contains(string(encoded), pngB64) || strings.Contains(string(encoded), pdfB64) {
+		t.Errorf("record carries media bytes: %s", encoded)
 	}
 }
 

@@ -53,6 +53,10 @@ catalog:
         max_output: 4096
         streaming: false
         native_schema: true
+        images: true
+        image_media_types: [image/png, image/jpeg, image/webp]
+        documents: true
+        document_media_types: [application/pdf]
       service_tiers: [default]
       prices:
         default:

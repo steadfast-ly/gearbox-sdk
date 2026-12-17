@@ -33,8 +33,12 @@ let `just contract-local` start the whole file. The names in it are part of the
 interface: the suite calls Alias `contract` and the bulk Caller's queue depth is
 one.
 
-Two environment requirements the fragment cannot satisfy by itself:
+Three environment requirements the fragment cannot satisfy by itself:
 
+- `GEARBOX_ENABLE_MEDIA=true`. The media scenarios send image and document
+  blocks; with the media surface switched off the server answers
+  `400 request_invalid` for every block carrying `source` or `content_blocks`.
+  The suite never reads the setting itself.
 - `GEARBOX_API_SESSION_CANCEL_BATCH=1`. The Session-cancel scenario counts the
   cancel requests the client actually sends and requires more than one for
   three Calls; a larger batch fails the scenario with a message saying so. The
@@ -93,6 +97,13 @@ completion. The decision uses the **final message** of `messages`:
 
 The markers are checked in the order above; the suite's requests carry one.
 
+A message's `content` may also be an OpenAI content array. Text parts carry the
+text the markers and `last_user_text` read; an `image_url` part whose `url` is
+a `data:<media_type>;base64,<data>` URI and a `file` part whose
+`file_data` is such a URI are decoded for the media record. The stub records
+each part's kind (`image` or `document`), media type, decoded byte size and
+hex SHA-256, never the bytes or the data URI.
+
 A minimal JSON instance is: the first `enum` value, the `const` value, a `$ref`
 resolved through `$defs` or `definitions`, the first `oneOf`/`anyOf` branch,
 every `allOf` branch merged, an object with one instance per `properties` entry,
@@ -107,10 +118,13 @@ The completion carries `usage` (`prompt_tokens`, `completion_tokens`,
 Answers `{"calls": [...]}`: one entry per answered request, oldest first, each
 with `index`, `authorization_sha256`, `model`, `last_user_text`, `final_role`,
 `tool_names`, `assistant_tool_call_ids`, `issued_tool_call_ids`, `tool_call_id`,
-`tool_result`, `hold`, `response_format_type`, `delay_ms`, `reply` (`text`,
-`tool_call`, `json`, `length` or `error`) and `created_at`. `last_user_text` is
-the text of the last `user` message, which survives a tool round trip's tool
-result; `final_role` names the message the rules above looked at.
+`tool_result`, `media`, `hold`, `response_format_type`, `delay_ms`, `reply`
+(`text`, `tool_call`, `json`, `length` or `error`) and `created_at`.
+`last_user_text` is the text of the last `user` message, which survives a tool
+round trip's tool result; `final_role` names the message the rules above looked
+at. `media` lists one descriptor `{"kind", "media_type", "size", "sha256"}` per
+image or file content part the request carried, in message order; it is `[]`
+when the request carried none.
 `issued_tool_call_ids` is what the stub's answer carried; on the following
 dispatch `assistant_tool_call_ids`, `tool_call_id` and `tool_result` show what
 the client sent back, so a dropped or garbled id is visible.
@@ -166,6 +180,17 @@ Both run the same list; Python runs it through `Client`, again through
 | A `length` finish is a succeeded Call with `max_tokens` | yes | yes | |
 | An unknown response enum decodes and `WaitCall` keeps polling through it | yes | yes | |
 | Cancelling the wait ends it with the context's error | yes | yes | |
+| Base64 image succeeds; the stub records its kind, media type, size and SHA-256 | yes | yes | yes |
+| Base64 PDF document succeeds; the stub records its descriptor | yes | yes | yes |
+| Text-only `tool_result.content_blocks` succeeds and reaches the provider as the tool result | yes | yes | |
+| An image inside a `tool_result` is `422 capability_unavailable` on OpenAI | yes | yes | |
+| `tool_result` with both `content` and `content_blocks` is `400 request_invalid` | yes | yes | |
+| Media in `system` is `400 unsupported` | yes | yes | |
+| `image/bmp` is `400 unsupported` | yes | yes | |
+| `image/gif` (supported, undeclared) is `422 capability_unavailable` | yes | yes | |
+| `source.type: "future"` is `400 unsupported` with pointer `/source/type` | yes | yes | |
+| An S3 source with an empty `s3_sources` allowlist is `422 source_unavailable` | yes | yes | |
+| Media in the user prompt maps to image and document blocks | | | yes |
 | Tool round trip, with the id and result verified at the provider | | | yes |
 | Tools plus structured output | | | yes |
 | `NativeOutput` | | | yes |
@@ -211,8 +236,8 @@ It:
    extensions Python's ssl requires,
 3. writes the Instance file, the stub's OpenAI instance key and two static API
    keys,
-4. runs `migrate`, `api` and `worker`, starts the stub, and exports the five
-   variables above,
+4. runs `migrate`, `api` and `worker` with `GEARBOX_ENABLE_MEDIA=true`, starts
+   the stub, and exports the five variables above,
 5. runs `just contract-test` and stops everything on exit.
 
 ```sh
@@ -249,4 +274,5 @@ just contract-test
 
 The CI path is a server build that starts Gearbox and the stub itself and then
 runs `just contract-test` with the five variables set. It must create the
-instance-credential file the fragment names.
+instance-credential file the fragment names and start Gearbox with
+`GEARBOX_ENABLE_MEDIA=true`.

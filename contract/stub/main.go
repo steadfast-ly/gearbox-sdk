@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -82,21 +83,45 @@ func envOr(key, fallback string) string {
 // record is one chat completion the stub answered, as GET /calls reports it.
 // It never carries the Authorization header itself, only its digest.
 type record struct {
-	Index                int      `json:"index"`
-	AuthorizationSHA256  string   `json:"authorization_sha256"`
-	Model                string   `json:"model"`
-	LastUserText         string   `json:"last_user_text"`
-	FinalRole            string   `json:"final_role"`
-	ToolNames            []string `json:"tool_names"`
-	AssistantToolCallIDs []string `json:"assistant_tool_call_ids"`
-	IssuedToolCallIDs    []string `json:"issued_tool_call_ids"`
-	ToolCallID           string   `json:"tool_call_id"`
-	ToolResult           string   `json:"tool_result"`
-	Hold                 bool     `json:"hold"`
-	ResponseFormatType   string   `json:"response_format_type"`
-	DelayMS              int      `json:"delay_ms"`
-	Reply                string   `json:"reply"`
-	CreatedAt            string   `json:"created_at"`
+	Index                int               `json:"index"`
+	AuthorizationSHA256  string            `json:"authorization_sha256"`
+	Model                string            `json:"model"`
+	LastUserText         string            `json:"last_user_text"`
+	FinalRole            string            `json:"final_role"`
+	ToolNames            []string          `json:"tool_names"`
+	AssistantToolCallIDs []string          `json:"assistant_tool_call_ids"`
+	IssuedToolCallIDs    []string          `json:"issued_tool_call_ids"`
+	ToolCallID           string            `json:"tool_call_id"`
+	ToolResult           string            `json:"tool_result"`
+	Media                []mediaDescriptor `json:"media"`
+	Hold                 bool              `json:"hold"`
+	ResponseFormatType   string            `json:"response_format_type"`
+	DelayMS              int               `json:"delay_ms"`
+	Reply                string            `json:"reply"`
+	CreatedAt            string            `json:"created_at"`
+}
+
+// mediaDescriptor is what one image or file content part carried: its kind,
+// media type, decoded size and digest. The bytes are never recorded.
+type mediaDescriptor struct {
+	Kind      string `json:"kind"`
+	MediaType string `json:"media_type"`
+	Size      int    `json:"size"`
+	SHA256    string `json:"sha256"`
+}
+
+type contentPart struct {
+	Type     string        `json:"type"`
+	ImageURL *imageURLPart `json:"image_url"`
+	File     *filePart     `json:"file"`
+}
+
+type imageURLPart struct {
+	URL string `json:"url"`
+}
+
+type filePart struct {
+	FileData string `json:"file_data"`
 }
 
 type server struct {
@@ -229,6 +254,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	assistantIDs, toolCallID, toolResult := toolTurn(req.Messages)
 	mismatch := toolMismatch(req.Messages)
+	media, mediaErr := requestMedia(req.Messages)
 
 	reply := "text"
 	var content any
@@ -236,6 +262,8 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	hold := false
 	switch {
 	case mismatch != nil:
+		reply = "error"
+	case mediaErr != nil:
 		reply = "error"
 	case last.role == "user" && strings.Contains(last.text, "HOLD"):
 		hold = true
@@ -266,6 +294,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		AssistantToolCallIDs: assistantIDs,
 		ToolCallID:           toolCallID,
 		ToolResult:           toolResult,
+		Media:                media,
 		Hold:                 hold,
 		ResponseFormatType:   formatType,
 		DelayMS:              int(delay / time.Millisecond),
@@ -298,6 +327,8 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		message := "the stub's FAIL marker"
 		if mismatch != nil {
 			message = mismatch.Error()
+		} else if mediaErr != nil {
+			message = mediaErr.Error()
 		}
 		writeOpenAIError(w, http.StatusBadRequest, message)
 		return
@@ -566,6 +597,83 @@ func lastUserMessage(messages []chatMessage) messageTurn {
 		}
 	}
 	return messageTurn{}
+}
+
+// requestMedia collects the image and file content parts of every message in
+// the request, in message order.
+func requestMedia(messages []chatMessage) ([]mediaDescriptor, error) {
+	media := make([]mediaDescriptor, 0)
+	for _, m := range messages {
+		partMedia, err := contentMedia(m.Content)
+		if err != nil {
+			return nil, err
+		}
+		media = append(media, partMedia...)
+	}
+	return media, nil
+}
+
+func contentMedia(raw json.RawMessage) ([]mediaDescriptor, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var parts []contentPart
+	if json.Unmarshal(raw, &parts) != nil {
+		return nil, nil
+	}
+	media := make([]mediaDescriptor, 0)
+	for _, part := range parts {
+		switch part.Type {
+		case "image_url":
+			if part.ImageURL == nil {
+				continue
+			}
+			d, ok, err := descriptorFromDataURI("image", part.ImageURL.URL)
+			if err != nil {
+				return nil, fmt.Errorf("image_url part: %w", err)
+			}
+			if ok {
+				media = append(media, d)
+			}
+		case "file":
+			if part.File == nil {
+				continue
+			}
+			d, ok, err := descriptorFromDataURI("document", part.File.FileData)
+			if err != nil {
+				return nil, fmt.Errorf("file part: %w", err)
+			}
+			if ok {
+				media = append(media, d)
+			}
+		}
+	}
+	return media, nil
+}
+
+func descriptorFromDataURI(kind, uri string) (mediaDescriptor, bool, error) {
+	rest, ok := strings.CutPrefix(uri, "data:")
+	if !ok {
+		return mediaDescriptor{}, false, nil
+	}
+	header, payload, ok := strings.Cut(rest, ",")
+	if !ok {
+		return mediaDescriptor{}, false, fmt.Errorf("malformed data URI: no comma")
+	}
+	if !strings.HasSuffix(header, ";base64") {
+		return mediaDescriptor{}, false, fmt.Errorf("malformed data URI: missing ;base64")
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return mediaDescriptor{}, false, fmt.Errorf("malformed data URI: invalid base64: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return mediaDescriptor{
+		Kind:      kind,
+		MediaType: strings.TrimSuffix(header, ";base64"),
+		Size:      len(raw),
+		SHA256:    hex.EncodeToString(sum[:]),
+	}, true, nil
 }
 
 func contentText(raw json.RawMessage) string {
