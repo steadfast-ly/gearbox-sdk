@@ -19,14 +19,23 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
-from typing import Any
+from typing import Any, ClassVar
 
 try:
     from pydantic_ai import Agent
+    from pydantic_ai._file_input import (
+        KNOWN_DOCUMENT_MEDIA_TYPES,
+        KNOWN_IMAGE_MEDIA_TYPES,
+        FileInputKind,
+    )
     from pydantic_ai.messages import (
+        AudioUrl,
+        BinaryContent,
+        DocumentUrl,
         FinishReason,
+        ImageUrl,
         InstructionPart,
         ModelMessage,
         ModelRequest,
@@ -39,7 +48,9 @@ try:
         ThinkingPart,
         ToolCallPart,
         ToolReturnPart,
+        UploadedFile,
         UserPromptPart,
+        VideoUrl,
     )
     from pydantic_ai.models import Model, ModelRequestParameters
     from pydantic_ai.output import DEFAULT_OUTPUT_TOOL_NAME
@@ -59,6 +70,8 @@ from gearbox._gen.models import (
     ContentBlock,
     ContentBlockType,
     DeploymentRef,
+    MediaSource,
+    MediaSourceType,
     Message,
     MessageRole,
     ModelRef,
@@ -96,10 +109,19 @@ _FINISH_REASONS: dict[str, FinishReason] = {
     "context_window_exceeded": "length",
     "content_filter": "content_filter",
 }
+_IMAGE_MEDIA_TYPES = KNOWN_IMAGE_MEDIA_TYPES
+_DOCUMENT_MEDIA_TYPES = KNOWN_DOCUMENT_MEDIA_TYPES
 
 
 class GearboxModel(Model[Any]):
     """A pydantic-ai model that sends each request as one Gearbox Call."""
+
+    _unsupported_file_inputs: ClassVar[frozenset[FileInputKind]] = frozenset({"audio", "video"})
+    _supported_media_types: ClassVar[Mapping[FileInputKind, frozenset[str]]] = {
+        "image": _IMAGE_MEDIA_TYPES,
+        "document": _DOCUMENT_MEDIA_TYPES,
+    }
+    _relocates_tool_files: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -127,6 +149,15 @@ class GearboxModel(Model[Any]):
     def system(self) -> str:
         """The provider name pydantic-ai records for this model."""
         return "gearbox"
+
+    def prepare_messages(
+        self,
+        messages: list[ModelMessage],
+        model_request_parameters: ModelRequestParameters | None = None,
+    ) -> list[ModelMessage]:
+        """Refuse prohibited tool-return files before pydantic-ai replaces them with a note."""
+        _check_tool_return_files(messages)
+        return super().prepare_messages(messages, model_request_parameters)
 
     async def request(
         self,
@@ -439,20 +470,24 @@ def _messages(messages: Sequence[ModelMessage]) -> list[Message]:
     for message in messages:
         if isinstance(message, ModelRequest):
             request_blocks: list[ContentBlock] = []
+            relocated: list[ContentBlock] = []
             for request_part in message.parts:
                 if isinstance(request_part, (SystemPromptPart, InstructionPart)):
                     continue
                 if isinstance(request_part, UserPromptPart):
                     request_blocks.extend(_user_blocks(request_part.content))
                 elif isinstance(request_part, ToolReturnPart):
+                    tool_text, file_content = request_part.model_response_str_and_user_content()
                     request_blocks.append(
                         ContentBlock(
                             type=ContentBlockType.TOOL_RESULT,
                             tool_use_id=request_part.tool_call_id,
-                            content=request_part.model_response_str(),
+                            content=tool_text,
                             is_error=request_part.outcome != "success",
                         )
                     )
+                    if file_content:
+                        relocated.extend(_user_blocks(file_content))
                 elif isinstance(request_part, RetryPromptPart):
                     request_blocks.append(
                         ContentBlock(
@@ -466,6 +501,13 @@ def _messages(messages: Sequence[ModelMessage]) -> list[Message]:
                     raise NotImplementedError(
                         f"GearboxModel cannot send a {type(request_part).__name__} request part"
                     )
+            if relocated:
+                after = len(request_blocks)
+                for index in range(len(request_blocks) - 1, -1, -1):
+                    if request_blocks[index].type == ContentBlockType.TOOL_RESULT:
+                        after = index + 1
+                        break
+                request_blocks[after:after] = relocated
             if request_blocks:
                 result.append(Message(role=MessageRole.USER, content=request_blocks))
         elif isinstance(message, ModelResponse):
@@ -538,11 +580,78 @@ def _user_blocks(content: Any) -> list[ContentBlock]:
             blocks.append(ContentBlock(type=ContentBlockType.TEXT, text=item))
         elif isinstance(item, TextContent):
             blocks.append(ContentBlock(type=ContentBlockType.TEXT, text=item.content))
+        elif isinstance(item, BinaryContent):
+            blocks.append(_binary_block(item))
         else:
-            raise NotImplementedError(
-                f"GearboxModel supports text user content only, not {type(item).__name__}"
-            )
+            raise _unsupported_content(item)
     return blocks
+
+
+def _binary_kind(item: BinaryContent) -> ContentBlockType:
+    if item.is_image:
+        return ContentBlockType.IMAGE
+    if item.is_document:
+        return ContentBlockType.DOCUMENT
+    if item.is_audio:
+        raise NotImplementedError(
+            f"GearboxModel does not support audio BinaryContent ({item.media_type})"
+        )
+    if item.is_video:
+        raise NotImplementedError(
+            f"GearboxModel does not support video BinaryContent ({item.media_type})"
+        )
+    raise NotImplementedError(
+        f"GearboxModel does not support BinaryContent with media type {item.media_type!r}: "
+        "Gearbox accepts image types and its nine document types only"
+    )
+
+
+def _binary_block(item: BinaryContent) -> ContentBlock:
+    return ContentBlock(
+        type=_binary_kind(item),
+        source=MediaSource(
+            type=MediaSourceType.BASE64,
+            media_type=item.media_type,
+            data=item.base64,
+        ),
+    )
+
+
+def _unsupported_content(item: object) -> NotImplementedError:
+    if isinstance(item, (ImageUrl, DocumentUrl, AudioUrl, VideoUrl)):
+        return NotImplementedError(
+            f"GearboxModel does not accept {type(item).__name__}: Gearbox never fetches "
+            "caller-supplied URLs; send the bytes as BinaryContent"
+        )
+    if isinstance(item, UploadedFile):
+        return NotImplementedError(
+            "GearboxModel does not accept UploadedFile: Gearbox does not support provider "
+            "file references; send the bytes as BinaryContent"
+        )
+    return NotImplementedError(f"GearboxModel does not support {type(item).__name__} content")
+
+
+def _check_tool_return_files(messages: Sequence[ModelMessage]) -> None:
+    for message in messages:
+        if not isinstance(message, ModelRequest):
+            continue
+        for part in message.parts:
+            if not isinstance(part, ToolReturnPart):
+                continue
+            for item in part.files:
+                if not isinstance(item, BinaryContent):
+                    raise _unsupported_content(item)
+                kind = _binary_kind(item)
+                allowed = (
+                    _IMAGE_MEDIA_TYPES if kind is ContentBlockType.IMAGE else _DOCUMENT_MEDIA_TYPES
+                )
+                if item.media_type not in allowed:
+                    label = "image" if kind is ContentBlockType.IMAGE else "document"
+                    raise NotImplementedError(
+                        f"GearboxModel does not accept the tool-returned {label} media type "
+                        f"{item.media_type!r}: Gearbox sends only {label} types "
+                        f"{sorted(allowed)}; return one of those or omit the file"
+                    )
 
 
 def _stringify(value: Any) -> str:
