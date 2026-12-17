@@ -13,8 +13,11 @@ from gearbox import (
     Call,
     CallRequest,
     CallState,
+    ContentBlock,
     ContentBlockType,
     GearboxError,
+    MediaSource,
+    MediaSourceType,
     MessageRole,
     PolicyDeniedError,
     UsageReport,
@@ -83,6 +86,99 @@ def test_closed_request_enums_refuse_unknown_values() -> None:
     ):
         with pytest.raises(ValueError):
             enum(value)
+
+
+def test_media_source_construction_and_unknown_members() -> None:
+    source = MediaSource(type=MediaSourceType.BASE64, media_type="image/png", data="aGk=")
+    assert source.type == MediaSourceType.BASE64
+    assert source.model_dump(mode="json", exclude_none=True) == {
+        "type": "base64",
+        "media_type": "image/png",
+        "data": "aGk=",
+    }
+    with pytest.raises(ValidationError):
+        MediaSource(type="base64")
+    with pytest.raises(ValidationError):
+        MediaSource(type="base64", media_type="image/png", unknown=True)
+
+
+def test_media_source_type_is_open_and_serialised_as_sent() -> None:
+    future = MediaSourceType("future")
+    assert future == "future"
+    assert not future.is_known()
+    assert MediaSourceType.BASE64.is_known()
+    assert MediaSourceType.S3.is_known()
+    source = MediaSource(type=future, media_type="image/png", data="aGk=")
+    assert source.type == "future"
+    assert not source.type.is_known()
+    assert source.model_dump(mode="json", exclude_none=True)["type"] == "future"
+
+
+def test_content_block_type_stays_closed_in_models() -> None:
+    with pytest.raises(ValidationError):
+        ContentBlock.model_validate(
+            {
+                "type": "future",
+                "source": {"type": "base64", "media_type": "image/png", "data": "aGk="},
+            }
+        )
+
+
+def test_nested_content_blocks_round_trip() -> None:
+    payload = {
+        "model": {"alias": "claude"},
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tool-1",
+                        "content_blocks": [
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "image/png",
+                                    "data": "aGk=",
+                                },
+                            },
+                            {
+                                "type": "document",
+                                "source": {
+                                    "type": "s3",
+                                    "media_type": "application/pdf",
+                                    "uri": "s3://bucket/key.pdf",
+                                    "version_id": "v1",
+                                },
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    request = CallRequest.model_validate(payload)
+    block = request.messages[0].content[0]
+    assert block.content_blocks is not None
+    assert [item.type for item in block.content_blocks] == [
+        ContentBlockType.IMAGE,
+        ContentBlockType.DOCUMENT,
+    ]
+    assert block.content_blocks[0].source is not None
+    assert block.content_blocks[0].source.type == MediaSourceType.BASE64
+    assert block.content_blocks[1].source is not None
+    assert block.content_blocks[1].source.version_id == "v1"
+    dumped = request.model_dump(mode="json", by_alias=True, exclude_none=True, exclude_unset=True)
+    assert dumped == payload
+    assert CallRequest.model_validate(dumped) == request
+
+
+def test_call_decodes_request_unavailable() -> None:
+    assert "request_unavailable" in Call.model_fields
+    call = Call.model_validate(call_payload(request_unavailable=True))
+    assert call.request_unavailable is True
+    assert call.request is None
 
 
 def test_open_response_enums_keep_unknown_values() -> None:

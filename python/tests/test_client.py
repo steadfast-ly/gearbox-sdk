@@ -9,11 +9,18 @@ import pytest
 from gearbox import (
     BudgetExceededError,
     Call,
+    CallRequest,
     CallState,
     Client,
+    ContentBlock,
+    ContentBlockType,
     GearboxError,
     IdempotencyConflictError,
     InternalError,
+    MediaSource,
+    MediaSourceType,
+    Message,
+    MessageRole,
     NotFoundError,
     QueueFullError,
     ResponseError,
@@ -21,15 +28,104 @@ from gearbox import (
     UnavailableError,
     api_key,
 )
+from gearbox.client import _encode_request
 
 from .conftest import (
     CALL_ID,
     call_json,
     call_payload,
+    make_async_client,
     make_client,
     minimal_request,
     problem_response,
+    run,
 )
+
+MEDIA_REQUEST_PAYLOAD = {
+    "model": {"alias": "claude"},
+    "messages": [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": "aGk=",
+                    },
+                },
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "s3",
+                        "media_type": "application/pdf",
+                        "uri": "s3://bucket/key.pdf",
+                    },
+                },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "tool-1",
+                    "content_blocks": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "s3",
+                                "media_type": "image/jpeg",
+                                "uri": "s3://bucket/img.jpg",
+                                "version_id": "v1",
+                            },
+                        }
+                    ],
+                },
+            ],
+        }
+    ],
+}
+
+
+def media_request() -> CallRequest:
+    return CallRequest(
+        model={"alias": "claude"},
+        messages=[
+            Message(
+                role=MessageRole.USER,
+                content=[
+                    ContentBlock(
+                        type=ContentBlockType.IMAGE,
+                        source=MediaSource(
+                            type=MediaSourceType.BASE64,
+                            media_type="image/png",
+                            data="aGk=",
+                        ),
+                    ),
+                    ContentBlock(
+                        type=ContentBlockType.DOCUMENT,
+                        source=MediaSource(
+                            type=MediaSourceType.S3,
+                            media_type="application/pdf",
+                            uri="s3://bucket/key.pdf",
+                        ),
+                    ),
+                    ContentBlock(
+                        type=ContentBlockType.TOOL_RESULT,
+                        tool_use_id="tool-1",
+                        content_blocks=[
+                            ContentBlock(
+                                type=ContentBlockType.IMAGE,
+                                source=MediaSource(
+                                    type=MediaSourceType.S3,
+                                    media_type="image/jpeg",
+                                    uri="s3://bucket/img.jpg",
+                                    version_id="v1",
+                                ),
+                            )
+                        ],
+                    ),
+                ],
+            )
+        ],
+    )
 
 
 def test_create_call_sends_the_contract_request() -> None:
@@ -54,6 +150,51 @@ def test_create_call_sends_the_contract_request() -> None:
         "model": {"alias": "claude"},
         "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}],
     }
+
+
+def test_encode_request_keeps_media_shapes_and_drops_unset_members() -> None:
+    body = json.loads(_encode_request(media_request()))
+    assert body == MEDIA_REQUEST_PAYLOAD
+    content = body["messages"][0]["content"]
+    assert set(content[0]["source"]) == {"type", "media_type", "data"}
+    assert set(content[1]["source"]) == {"type", "media_type", "uri"}
+    assert set(content[2]["content_blocks"][0]["source"]) == {
+        "type",
+        "media_type",
+        "uri",
+        "version_id",
+    }
+
+
+def test_create_call_sends_media_shapes() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=call_payload())
+
+    client = make_client(handler)
+    assert client.create_call(media_request()).call.state == CallState.SUCCEEDED
+    assert json.loads(seen[0].content) == MEDIA_REQUEST_PAYLOAD
+
+
+def test_async_create_call_sends_media_shapes() -> None:
+    async def scenario() -> None:
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json=call_payload())
+
+        client = make_async_client(handler)
+        try:
+            result = await client.create_call(media_request())
+            assert result.call.state == CallState.SUCCEEDED
+        finally:
+            await client.close()
+        assert json.loads(seen[0].content) == MEDIA_REQUEST_PAYLOAD
+
+    run(scenario())
 
 
 def test_the_httpx_request_does_not_render_credentials() -> None:
