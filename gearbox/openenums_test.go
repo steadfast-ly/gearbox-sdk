@@ -84,6 +84,14 @@ func TestOpenEnumsDecodeUnknownValues(t *testing.T) {
 		}
 	})
 
+	t.Run("Media source type", func(t *testing.T) {
+		var source gearbox.MediaSource
+		mustDecode(t, `{"type":"future","media_type":"image/png"}`, &source)
+		if source.Type != gearbox.MediaSourceType("future") {
+			t.Fatalf("type = %q", source.Type)
+		}
+	})
+
 	t.Run("Webhook event type", func(t *testing.T) {
 		var event gearbox.WebhookEvent
 		mustDecode(t, `{
@@ -118,6 +126,12 @@ func TestOpenEnumHelpers(t *testing.T) {
 	}
 	if !gearbox.AttemptPurposeInitial.Known() || gearbox.AttemptPurpose("future").Known() {
 		t.Fatal("AttemptPurpose.Known() disagrees with the contract")
+	}
+	if !gearbox.MediaSourceTypeBase64.Known() || gearbox.MediaSourceType("future").Known() {
+		t.Fatal("MediaSourceType.Known() disagrees with the contract")
+	}
+	if gearbox.MediaSourceTypeS3.String() != "s3" {
+		t.Fatal("MediaSourceType.String() changed the value")
 	}
 	if gearbox.WebhookEventTypeCallSucceeded.String() != "call.succeeded" {
 		t.Fatal("WebhookEventType.String() changed the value")

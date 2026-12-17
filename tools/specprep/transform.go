@@ -1,7 +1,7 @@
 // Package main prepares the vendored contract for oapi-codegen.
 //
 // Two shapes in the vendored document do not survive generation as they are.
-// `x-open-enum` marks a response enum the contract keeps open; oapi-codegen
+// `x-open-enum` marks an enum the contract keeps open; oapi-codegen
 // ignores the extension, so the member is typed as a plain string and the
 // client loses the type, its constants and its helpers. An untyped
 // `additionalProperties: true` schema means "any JSON value"; oapi-codegen

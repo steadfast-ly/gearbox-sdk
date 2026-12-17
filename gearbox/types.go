@@ -41,6 +41,8 @@ type (
 	FragmentFix                     = gen.FragmentFix
 	Fragments                       = gen.Fragments
 	LocalFix                        = gen.LocalFix
+	MediaSource                     = gen.MediaSource
+	MediaSourceType                 = gen.MediaSourceType
 	Message                         = gen.Message
 	MessageRole                     = gen.MessageRole
 	ModelRef                        = gen.ModelRef
@@ -141,6 +143,8 @@ const (
 	ContentBlockTypeToolUse                     = gen.ContentBlockTypeToolUse
 	DroppedBlockKindText                        = gen.DroppedBlockKindText
 	DroppedBlockKindToolUse                     = gen.DroppedBlockKindToolUse
+	MediaSourceTypeBase64                       = gen.MediaSourceTypeBase64
+	MediaSourceTypeS3                           = gen.MediaSourceTypeS3
 	MessageRoleAssistant                        = gen.MessageRoleAssistant
 	MessageRoleUser                             = gen.MessageRoleUser
 	ResponseBlockTypeRedactedThinking           = gen.ResponseBlockTypeRedactedThinking

@@ -109,7 +109,7 @@ def test_an_unnamed_inline_object_is_refused() -> None:
         generate.Builder(document).build()
 
 
-def test_a_request_enum_marked_open_is_refused() -> None:
+def test_a_request_enum_marked_open_is_open() -> None:
     document = {
         "components": {
             "schemas": {
@@ -131,8 +131,36 @@ def test_a_request_enum_marked_open_is_refused() -> None:
             }
         },
     }
-    with pytest.raises(generate.GenerationError, match="request enum"):
-        generate.Builder(document).build()
+    rendered = generate.Builder(document).build()
+    assert "class RequestKind(OpenEnum):" in rendered
+    assert "_KNOWN_VALUES = frozenset({'a', 'b'})" in rendered
+
+
+def test_a_plain_request_enum_stays_closed() -> None:
+    document = {
+        "components": {
+            "schemas": {
+                "Request": {
+                    "type": "object",
+                    "properties": {"kind": {"type": "string", "enum": ["a", "b"]}},
+                }
+            }
+        },
+        "paths": {
+            "/v1/things": {
+                "post": {
+                    "requestBody": {
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/Request"}}
+                        }
+                    }
+                }
+            }
+        },
+    }
+    rendered = generate.Builder(document).build()
+    assert "class RequestKind(StrEnum):" in rendered
+    assert "RequestKind(OpenEnum)" not in rendered
 
 
 def test_a_response_enum_without_x_open_enum_is_refused() -> None:

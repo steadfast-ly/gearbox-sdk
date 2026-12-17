@@ -39,6 +39,7 @@ func TestOpenEnumsHaveHelpers(t *testing.T) {
 		"ContentReadRole":         ContentReadRole(""),
 		"ContentReadSource":       ContentReadSource(""),
 		"DroppedBlockKind":        DroppedBlockKind(""),
+		"MediaSourceType":         MediaSourceType(""),
 		"ResponseBlockType":       ResponseBlockType(""),
 		"RungValidityMode":        RungValidityMode(""),
 		"RungValidityUsedMode":    RungValidityUsedMode(""),

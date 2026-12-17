@@ -107,6 +107,7 @@ var (
 	ErrRequestInvalid           = problemType("request_invalid")
 	ErrSchemaInvalid            = problemType("schema_invalid")
 	ErrSelectorUnavailable      = problemType("selector_unavailable")
+	ErrSourceUnavailable        = problemType("source_unavailable")
 	ErrUnauthenticated          = problemType("unauthenticated")
 	ErrUnavailable              = problemType("unavailable")
 	ErrUnsupported              = problemType("unsupported")
@@ -136,6 +137,7 @@ var problemSentinels = []problemType{
 	ErrRequestInvalid,
 	ErrSchemaInvalid,
 	ErrSelectorUnavailable,
+	ErrSourceUnavailable,
 	ErrUnauthenticated,
 	ErrUnavailable,
 	ErrUnsupported,

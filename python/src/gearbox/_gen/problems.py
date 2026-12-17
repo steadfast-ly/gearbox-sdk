@@ -28,6 +28,7 @@ PROBLEM_TYPES: tuple[str, ...] = (
     "request_invalid",
     "schema_invalid",
     "selector_unavailable",
+    "source_unavailable",
     "unauthenticated",
     "unavailable",
     "unsupported",
@@ -166,6 +167,12 @@ class SelectorUnavailableError(GearboxError):
     _problem_type = "selector_unavailable"
 
 
+class SourceUnavailableError(GearboxError):
+    """The `source_unavailable` problem the contract documents."""
+
+    _problem_type = "source_unavailable"
+
+
 class UnauthenticatedError(GearboxError):
     """The `unauthenticated` problem the contract documents."""
 
@@ -209,6 +216,7 @@ PROBLEM_ERRORS: dict[str, type[GearboxError]] = {
     "request_invalid": RequestInvalidError,
     "schema_invalid": SchemaInvalidError,
     "selector_unavailable": SelectorUnavailableError,
+    "source_unavailable": SourceUnavailableError,
     "unauthenticated": UnauthenticatedError,
     "unavailable": UnavailableError,
     "unsupported": UnsupportedError,

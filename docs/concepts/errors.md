@@ -63,6 +63,7 @@ Each code links to its page under [Problem types](../problems/index.md). Each co
 | [`budget_exceeded`](../problems/budget_exceeded.md) | The Call ended because a day cap or its `max_cost` could not accommodate the next Attempt, or an Attempt overran its reservation. |
 | [`retry_quota_exhausted`](../problems/retry_quota_exhausted.md) | The Call had no retry allowance left to continue. |
 | [`attempt_ceiling_exhausted`](../problems/attempt_ceiling_exhausted.md) | The Call reached the maximum number of dispatched Attempts. |
+| [`unsupported_by_worker`](../problems/unsupported_by_worker.md) | A worker could not run the stored request: it carries a member, delivery mode or block kind the worker does not understand. |
 
 `budget_exceeded` is not always a pre-dispatch refusal: an over-reservation
 ends the Call after the charged Attempt. Read `charge` before retrying.
