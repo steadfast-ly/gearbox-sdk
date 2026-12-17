@@ -72,6 +72,7 @@ nav:
       - Idempotency and replay: concepts/idempotency.md
       - Structured output and validity: concepts/structured-output.md
       - Tools and forced tools: concepts/tools.md
+      - Images and documents: concepts/media.md
       - Supplied credentials and identity: concepts/credentials.md
       - Costs, usage and caps: concepts/costs.md
       - Errors and problem types: concepts/errors.md
@@ -92,6 +93,7 @@ nav:
       - Troubleshooting: guides/troubleshooting.md
   - Operators:
       - Admitting callers: operators/admitting-callers.md
+      - S3 media sources: operators/media-sources.md
   - Reference:
       - The OpenAPI document: reference/spec.md
       - Problem types: problems/index.md

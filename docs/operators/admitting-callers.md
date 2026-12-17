@@ -94,6 +94,13 @@ bytes and the Caller name must exist in `callers`. Static keys authenticate only
 on the ingress listener (`api.ingressPort`): the in-cluster listener refuses
 them, and the ingress listener refuses ServiceAccount tokens.
 
+## Media sources
+
+Image and document blocks are off until the Instance's media switch and media
+Instance keys are turned on. S3 sources need a per-Caller `s3_sources`
+allowlist and the API workload identity's S3 and KMS permissions. See
+[S3 media sources](media-sources.md).
+
 ## Configuration contract
 
 The full configuration contract, including every field and its validation, is

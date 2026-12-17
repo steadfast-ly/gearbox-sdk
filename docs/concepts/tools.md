@@ -13,6 +13,24 @@ the result back as a `tool_result` block carrying the same `tool_use_id`, in the
 next Call. Gearbox holds no conversation state, so the transcript travels in
 `messages`.
 
+## Media in tool results
+
+A `tool_result` carries either `content` (a plain string) or `content_blocks`
+(a non-empty array of `text`, `image` and `document` blocks), never both;
+setting both is `400 request_invalid` at the `tool_result`. Text-only
+`content_blocks` is valid, and a nested `tool_result` is refused. A media
+block is accepted in a `tool_result` and in `user` turns, and refused
+`400 unsupported` in `system` and `assistant` turns.
+
+A media-carrying tool result is served only where the provider places it
+natively: OpenAI and OpenRouter Rungs are skipped, as is any Rung where the
+result would need text fallback (an undeclared tool or no matching prior
+`tool_use`), and Bedrock or Anthropic Rungs whose `tool_use_id` is outside the
+provider's native ID grammar. A skip of the Rung that would dispatch marks the
+Call `degraded_rung` (at accept for the first Rung, or at fallback when a skip
+is crossed); when no Rung is left the Call is `422 capability_unavailable`. See
+[Images and documents](media.md).
+
 ## Forced tools
 
 Naming a tool in `tool_choice` makes the response always that tool's
@@ -41,6 +59,7 @@ and no partial tool-input deltas.
 
 ## Where to go next
 
+- [Images and documents](media.md) — media blocks in messages and tool results.
 - [Structured output and validity](structured-output.md)
 - [Calls and their states](calls.md)
 - [The API reference](../reference/api/calls.md)

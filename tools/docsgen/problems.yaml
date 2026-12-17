@@ -288,7 +288,7 @@ source_unavailable:
   cases:
     - context: request
       status: 422
-      meaning: "An allowlisted S3 media object could not be read."
+      meaning: "An S3 media source not permitted by the Caller's `s3_sources` allowlist, or one that could not be read."
       action: "Check the source URI, version, bucket allowlist and permissions, then send the request again."
 truncated:
   title: "Output truncated"

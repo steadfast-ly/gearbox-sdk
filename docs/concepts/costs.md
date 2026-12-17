@@ -66,6 +66,24 @@ ambiguous outcome settles at its reservation, because the provider may have
 served and charged the call. A reported cost above the reservation is charged
 in full; a usage report the snapshot cannot price settles at the reservation.
 
+## Media blocks
+
+An Attempt whose Call carries any `image` or `document` block reserves its
+input at the dispatched Rung's declared `context_window` plus `max_tokens`,
+priced at the highest-priced of the Deployment's service tiers (and at the
+long-context rates when the window passes their threshold): providers price
+images and documents by pixels and pages, which no byte count bounds. The
+text-only byte bound still drives resolution's context check.
+
+When a Deployment declares `cache_breakpoints` and a surviving cache marker sits
+on or after any media block (including nested in `tool_result.content_blocks`),
+the whole `context_window` is reserved at the dearest cache-write rate;
+otherwise the cached text prefix is reserved as usual. Settlement is unchanged:
+providers report image and document tokens as ordinary input tokens, so the
+reservation is a worst case and a media Call near a day cap or a tight
+`max_cost` can be refused or wait even when the bill is far lower. See
+[Images and documents](media.md).
+
 ## Attempt cost flags
 
 Each Attempt's `cost_flags` says why its charge is what it is. `cost_unpriced`
@@ -90,4 +108,6 @@ A report whose breakdown contradicted its aggregate marks the Attempt
   accept.
 - [Retention: content and metadata](retention.md) — cost and usage fields are
   metadata.
+- [Images and documents](media.md) — media calls reserve at the Rung's context
+  window.
 - [Errors and problem types](errors.md)

@@ -16,16 +16,23 @@ An error raised before a Call exists carries no Call fields.
 
 | Status | Meaning |
 | --- | --- |
-| `400` | The request is malformed, the schema does not compile, a feature is unsupported, or the key is missing. |
+| `400` | The request is malformed, the schema does not compile, a feature, media type or placement is unsupported, or the key is missing. |
 | `401` | The credential was rejected. |
 | `403` | The identity lacks the route's scope. |
 | `404` | The Call does not exist or belongs to another Caller — deliberately indistinguishable. |
 | `409` | The idempotency key was reused with a different body. |
 | `413` | The body or the credential header exceeded its limit. |
-| `422` | The catalog, the policy or the model's capabilities cannot serve the request, a credential is missing or expired, or `max_cost` is below the first Attempt's reservation. |
+| `422` | The catalog, the policy or the model's capabilities cannot serve the request, a media source cannot be read (`source_unavailable`), a credential is missing or expired, or `max_cost` is below the first Attempt's reservation. |
 | `429` | The Caller's queue is full, or a day cap has no room; honour `Retry-After`. |
 | `500` | An unexpected failure; the request ID correlates it with the server's log. |
-| `503` | Gearbox could not decide; the same request may succeed shortly. |
+| `503` | Gearbox could not decide (including the accept deadline running out or the S3 in-flight media byte budget being full); the same request may succeed shortly. Honour `Retry-After`. |
+
+Media refusals have a fixed split: `400 unsupported` is a media type or
+placement Gearbox never accepts; `422 capability_unavailable` is a supported
+type or placement that no Deployment in the resolved chain can serve;
+`422 source_unavailable` is an S3 source not permitted by the Caller's
+`s3_sources` allowlist, or one that could not be read.
+See [Images and documents](media.md).
 
 ## What a failed Call carries
 

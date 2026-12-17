@@ -25,7 +25,8 @@ Request enums are closed by default. `delivery`, `on_ambiguous`,
 A request enum marked `x-open-enum` is open too. A media source's `type`
 (`base64`, `s3`) is open so a later source kind is additive: a client built
 before it passes the unknown value through to the server instead of refusing
-it, and the server decides whether it can serve it.
+it, and the server decides whether it can serve it; today an unknown value is
+`400 unsupported` at `/source/type`. The content-block `type` stays closed.
 
 ## Writing against an open enum
 
@@ -43,4 +44,5 @@ six months after `/v2` is released.
 
 - [The API contract](contract.md)
 - [Versioning](versioning.md)
+- [Images and documents](media.md) — the open media source `type`.
 - [Errors and problem types](errors.md)

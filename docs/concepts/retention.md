@@ -27,6 +27,18 @@ The stored request body is returned only on the content path,
 the Caller's retention mode is `store`. A Caller in `none` mode has no Reader,
 so its stored bodies are never readable; its metadata still is.
 
+A stored request carrying image or document blocks keeps a `base64` source's
+`Data` as accepted, while an `s3` source is returned as its reference member
+`source` (`type`, `media_type`, `uri`, `version_id`, `sha256`, only the
+non-empty fields) and never the fetched bytes. Unknown or wrong-typed members
+are dropped; a block carrying one becomes a placeholder with no inline data.
+When the stored request cannot be parsed or has no locatable model request, the
+read withholds it and answers `request_unavailable: true` instead of
+`request`. Media bytes follow the request's lifecycle: sealed at accept, kept
+with the operational request, and also written to the audit store for `store`
+Callers; re-sending the same documents every turn multiplies operational
+storage and can multiply audit storage. See [Images and documents](media.md).
+
 Every content read is written to an audit row before any plaintext leaves: who
 read, on behalf of whom, which Call, and which parts. A read is by Call id,
 never browsable, and a failed audit write fails the read.
@@ -41,4 +53,5 @@ Caller's operational copy inside the Replay window.
 
 - [Idempotency and replay](idempotency.md) — what the Replay window answers
   after it passes.
+- [Images and documents](media.md) — media blocks in stored requests.
 - [Costs, usage and caps](costs.md) — cost and usage are metadata.

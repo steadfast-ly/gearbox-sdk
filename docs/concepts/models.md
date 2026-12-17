@@ -34,6 +34,12 @@ Rung that cannot serve a requested capability is skipped; the skip marks
 `on_degraded: fail` refuses the Call instead. When no Rung is left, the Call
 ends `422 capability_unavailable` at accept or `failed` with the same code.
 
+For image and document blocks, a Rung's capability includes its declared media
+types, its per-request count and per-block byte limits, and the provider's
+placement rules (for example, media inside `tool_result.content_blocks` is
+served only where the provider places it natively, and a document-only user
+message skips Bedrock). See [Images and documents](media.md).
+
 Sampling parameters and cache markers are never a reason to skip a Rung: they
 are stripped where the Rung does not accept them, and the strip marks
 `degraded_rung` on the Rung that actually dispatched. `on_degraded: fail`
@@ -58,5 +64,6 @@ providers or prices.
 - [Sync and async](delivery.md) — waiting is a normal part of fallback.
 - [Costs, usage and caps](costs.md) — a fallback Rung is priced from the
   Call's snapshot.
+- [Images and documents](media.md) — media capability skips and placement.
 - [Structured output and validity](structured-output.md) — how a schema
   changes per Rung.
