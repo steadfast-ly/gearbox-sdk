@@ -121,12 +121,16 @@ var ErrUnavailable problemType
 var ErrUnsupported problemType
 func APIKey(string) Credential
 func Alias(string) gen.ModelRef
+func Base64Source(string, []byte) gen.MediaSource
 func BedrockShortTermKey(string) Credential
 func Deployment(string) gen.ModelRef
+func DocumentBlock(gen.MediaSource) gen.ContentBlock
 func FederatedToken(string) Credential
+func ImageBlock(gen.MediaSource) gen.ContentBlock
 func New(string, TokenSource, ...Option) (*Client, error)
 func NewCredential(CredentialType, string) (Credential, error)
 func NewIdempotencyKey() (string, error)
+func S3Source(string, string) gen.MediaSource
 func Selector(string, ...SelectorOption) gen.ModelRef
 func SelectorProvider(string) SelectorOption
 func SelectorVersion(string) SelectorOption

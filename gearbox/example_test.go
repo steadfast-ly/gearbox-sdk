@@ -113,6 +113,20 @@ func ExampleClient_CancelSession() {
 	// 3 false
 }
 
+func Example_media() {
+	image := gearbox.ImageBlock(gearbox.Base64Source("image/png", []byte("png")))
+	document := gearbox.DocumentBlock(gearbox.S3Source("application/pdf", "s3://bucket/key"))
+	request := &gearbox.CallRequest{
+		Model: gearbox.Alias("claude"),
+		Messages: []gearbox.Message{{
+			Role:    gearbox.MessageRoleUser,
+			Content: []gearbox.ContentBlock{image, document},
+		}},
+	}
+	_ = request
+	// Output:
+}
+
 func Example_constructors() {
 	request := &gearbox.CallRequest{Model: gearbox.Alias("claude")}
 	request.Model = gearbox.Selector("claude", gearbox.SelectorVersion("2026-01-01"), gearbox.SelectorProvider("anthropic"))
