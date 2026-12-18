@@ -44,7 +44,7 @@ An `image` or `document` block carries:
 | --- | --- |
 | `type` | `image` or `document`. |
 | `source` | Required; the media payload source below. |
-| `cache` | Optional cache breakpoint, supported on `image` and `document` blocks and on blocks nested in `tool_result.content_blocks`. |
+| `cache` | Optional cache breakpoint, supported on `image` and `document` blocks and on blocks nested in `tool_result.content_blocks`. On Bedrock, a marker on a top-level non-PDF document is stripped (Bedrock refuses a cache point there); put the marker on the next text block, or nest the document in a tool result, to cache that prefix. Requires Gearbox 0.2.1. |
 
 Any other member on an `image` or `document` block is refused with
 `400 request_invalid` at that member.
