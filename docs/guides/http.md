@@ -203,20 +203,25 @@ Node 20+; save as `call.mts` (top-level await needs ES modules) and run with
 `npx --yes tsx call.mts` (this fetches `tsx` from npm), or compile with `tsc`.
 On Node >= 23.6 you can run `node call.mts` directly; Node 22.6–23.5 runs
 `node --experimental-strip-types call.mts`. `fetch` and `crypto.randomUUID`
-are built in, with no runtime dependencies. Set `GBX_DELIVERY=async` to accept
-and poll, or leave it unset for synchronous delivery with a poll if the wait
-returns `202`. `GBX_ALIAS` is the alias name to call. `GBX_IDEMPOTENCY_KEY`
-supplies a persisted key (an empty value is treated as unset);
-`GBX_WAIT_SECONDS` (default 300) bounds polling from the moment polling begins,
-not the create request. The create fetch times out after 30 seconds: the
-Instance's documented maximum synchronous wait (25 seconds by default) plus a
-5-second margin; a sync create that outlives it is retried with the same key,
-which replays the accepted Call. Each poll fetch is aborted at the remaining
+are built in; streaming parses Server-Sent Events with the
+`eventsource-parser` package (`npm install eventsource-parser`). Set
+`GBX_DELIVERY=stream` to follow a Call's event stream to `call.end`,
+`GBX_DELIVERY=async` to accept and poll, or leave it unset for synchronous
+delivery with a poll if the wait returns `202`. `GBX_ALIAS` is the alias name
+to call and `GBX_PROMPT` overrides the prompt. `GBX_IDEMPOTENCY_KEY` supplies a
+persisted key (an empty value is treated as unset); `GBX_WAIT_SECONDS`
+(default 300) bounds polling from the moment polling begins, not the create
+request. The create fetch times out after 30 seconds: the Instance's
+documented maximum synchronous wait (25 seconds by default) plus a 5-second
+margin; a sync create that outlives it is retried with the same key, which
+replays the accepted Call. Each poll fetch is aborted at the remaining
 `GBX_WAIT_SECONDS` deadline. For a private CA, set
 `NODE_EXTRA_CA_CERTS=$GBX_CA_FILE`; see
 [Trusting a private CA](private-ca.md).
 
 ```ts
+import { createParser } from "eventsource-parser";
+
 function requireEnv(name: string): string {
   const value = process.env[name];
   if (!value) {
@@ -235,7 +240,12 @@ const baseUrl = requireEnv("GBX_URL");
 const apiKey = requireEnv("GBX_API_KEY");
 const authorization = "Bearer " + apiKey;
 const alias = requireEnv("GBX_ALIAS");
-const delivery = process.env.GBX_DELIVERY === "async" ? "async" : "sync";
+const prompt = process.env.GBX_PROMPT ?? "Reply with one short sentence.";
+const requestedDelivery = process.env.GBX_DELIVERY ?? "sync";
+if (requestedDelivery !== "sync" && requestedDelivery !== "async" && requestedDelivery !== "stream") {
+  throw new Error("GBX_DELIVERY must be sync, async or stream");
+}
+const delivery = requestedDelivery;
 const configuredKey = process.env.GBX_IDEMPOTENCY_KEY?.trim();
 const idempotencyKey = configuredKey || crypto.randomUUID();
 if (!configuredKey) {
@@ -443,7 +453,7 @@ async function createCall(): Promise<CreateOutcome> {
             {
               role: "user",
               content: [
-                { type: "text", text: "Reply with one short sentence." },
+                { type: "text", text: prompt },
                 {
                   type: "image",
                   source: {
@@ -497,8 +507,82 @@ async function createCall(): Promise<CreateOutcome> {
   throw new Error("create attempts exhausted");
 }
 
+async function streamCall(): Promise<void> {
+  const response = await fetch(`${baseUrl}/v1/calls`, {
+    method: "POST",
+    headers: {
+      Authorization: authorization,
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+      "Idempotency-Key": idempotencyKey,
+    },
+    body: JSON.stringify({
+      model: { alias: alias },
+      delivery: "stream",
+      messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
+    }),
+  });
+  if (!response.ok) {
+    throw new HttpError(await readProblem(response));
+  }
+  if (response.body === null) {
+    throw new Error("the streaming response has no body");
+  }
+  const state: { callId: string; ended: Call | null } = { callId: "", ended: null };
+  const parser = createParser({
+    onEvent(event) {
+      const payload = JSON.parse(event.data) as Record<string, unknown>;
+      if (payload.type === "call.start" && typeof payload.id === "string") {
+        state.callId = payload.id;
+      } else if (payload.type === "block.delta") {
+        const delta = payload.delta as { type?: string; text?: string };
+        if (delta.type === "text" && typeof delta.text === "string") {
+          process.stdout.write(delta.text);
+        }
+      } else if (payload.type === "reset") {
+        // Earlier output was provisional; the next Attempt replays the answer.
+        process.stderr.write(
+          `\nreset: attempt ${String(payload.attempt)}: earlier output was provisional\n`,
+        );
+      } else if (payload.type === "call.end") {
+        state.ended = payload as unknown as Call;
+      }
+    },
+  });
+  const decoder = new TextDecoder();
+  for await (const chunk of response.body) {
+    parser.feed(decoder.decode(chunk, { stream: true }));
+    if (state.ended !== null) {
+      break;
+    }
+  }
+  if (state.ended === null) {
+    parser.feed(decoder.decode());
+  }
+  const call = state.ended;
+  if (call === null) {
+    throw new Error("the stream ended before call.end");
+  }
+  process.stdout.write("\n");
+  console.log(`call id: ${state.callId}`);
+  console.log(`call.end: ${call.state} (charge ${call.charge} micro-USD)`);
+  if (call.state === "succeeded") {
+    return;
+  }
+  if (call.error) {
+    console.error(`${problemCode(call.error.type)}: ${call.error.detail ?? call.error.title}`);
+  } else {
+    console.error(`call ended ${call.state}`);
+  }
+  process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
   try {
+    if (delivery === "stream") {
+      await streamCall();
+      return;
+    }
     const outcome = await createCall();
     let call: Call | null;
     if ("callId" in outcome) {

@@ -9,16 +9,17 @@ The suite never skips. A missing setting is a failed run that names what is
 missing.
 
 ```sh
-just contract-test     # both language suites against GEARBOX_URL
+just contract-test     # Go, Python and TypeScript suites against GEARBOX_URL
 just contract-stub     # the reference provider stub, locally
 just contract-local    # Postgres + a Gearbox binary + the stub + the suite
 scripts/contract-smoke.sh anthropic   # one streamed Call, raw HTTP
+scripts/contract-published.sh v0.2.0  # a released SDK tag against the pinned build
 ```
 
 ## The interface
 
-`just contract-test` reads these variables; the stream cases and the smoke also
-read `GEARBOX_KEY_STREAM`.
+`just contract-test` reads these variables; the stream cases, the smoke and the
+TypeScript example also read `GEARBOX_KEY_STREAM`.
 
 | Variable | Required | What it must name |
 | --- | --- | --- |
@@ -26,7 +27,7 @@ read `GEARBOX_KEY_STREAM`.
 | `GEARBOX_CA_FILE` | no | A PEM bundle the suites trust for `GEARBOX_URL`. Unset means the system pool. |
 | `GEARBOX_KEY_SYNC` | yes | A static API key of an **interactive** Caller. |
 | `GEARBOX_KEY_BULK` | yes | A static API key of a **bulk** Caller with `queue_depth: 1`. |
-| `GEARBOX_KEY_STREAM` | for streams | A static API key of the interactive `contract.stream` Caller. |
+| `GEARBOX_KEY_STREAM` | yes | A static API key of the interactive `contract.stream` Caller. |
 | `GEARBOX_STUB_URL` | yes | The base URL of the provider stub below. |
 
 [`instance.yaml`](instance.yaml) is the Instance fragment the suite expects:
@@ -35,13 +36,17 @@ Alias `contract`, and the Deployment `contract-stub` pointing at the stub.
 Merge it into an Instance, or let `just contract-local` start the whole file.
 The names in it are part of the interface: the suite calls Alias `contract`
 and the bulk Caller's queue depth is one. Stream cases use the interactive
-Caller `contract.stream`, which grants
-the family `stream-stub` and Alias `contract`; `contract-stream-anthropic`
-(`streaming: true`, `base_url` the stub root), `contract-stream-bedrock`
-(`provider: bedrock`, `base_url` the stub's TLS listener,
-`https://127.0.0.1:8098`, with a `region` and synthetic `account`) and
-`contract-stream-openai` (`provider: openai`, `base_url` the stub's `/v1`
-root) are selected with a Selector naming `provider`.
+Caller `contract.stream`, which grants the families `stream-stub`, `stub` and
+`stub-degraded` and the Aliases `contract`, `contract-degraded`,
+`contract-stream`, `contract-stream-anthropic`, `contract-stream-bedrock` and
+`contract-stream-openai`. `contract-degraded` chains
+`contract-stub-unstreamed` (family `stub-degraded`, `streaming: false`) into
+`contract-stream-anthropic`. `contract-stream-anthropic` (`streaming: true`,
+`base_url` the stub root), `contract-stream-bedrock` (`provider: bedrock`,
+`base_url` the stub's TLS listener, `https://127.0.0.1:8098`, with a `region`
+and synthetic `account`) and `contract-stream-openai` (`provider: openai`,
+`base_url` the stub's `/v1` root) are selected with a Selector naming
+`provider` or by their same-named Alias.
 
 Environment requirements the fragment cannot satisfy by itself:
 
@@ -53,6 +58,9 @@ Environment requirements the fragment cannot satisfy by itself:
   `GEARBOX_RETRY_CALLER_CAP` high enough for the retry-bearing cases in one
   minute (each `provider_error` retry costs 5 tokens, each ambiguous 10; default
   50). `contract-local.sh` sets the switch on and the cap to 1000.
+- `GEARBOX_MAINTENANCE_SETTLEMENT_INTERVAL=2s` keeps the queued-DELETE scenario
+  quick; a longer interval still ends the Call cancelled, just after the next
+  settlement pass. `contract-local.sh` sets it.
 - `GEARBOX_API_SESSION_CANCEL_BATCH=1`. The Session-cancel scenario counts the
   cancel requests the client actually sends and requires more than one for
   three Calls; a larger batch fails the scenario with a message saying so. The
@@ -145,6 +153,10 @@ delta with no finish chunk and no `[DONE]`; `STREAM_HOLD:<id>` holds after the
 first delta until `/release?marker=<id>`, request-context done, or the hold
 ceiling; `STREAM_PAUSE_<ms>` pauses before the next delta;
 `STREAM_SILENCE_<s>` sends SSE comment keepalives only before the first chunk.
+The text fixture `stub answer` streams as exactly two content deltas, `stub `
+then `answer`; `STREAM_ERROR`, `STREAM_CUT` and `STREAM_HOLD` fire after the
+`stub ` delta and before `answer`. The cursor scenarios rely on that split: a
+cursor taken after the first delta resumes at `answer`, not `stub `.
 `STREAM_ERROR`, `STREAM_CUT` and `STREAM_HOLD` fire once per unique id; the
 others apply every time.
 
@@ -243,7 +255,9 @@ GEARBOX_STUB_TLS_ADDR=127.0.0.1:8098 GEARBOX_STUB_TLS_CERT=server.pem \
 
 The Go scenarios are in [`go/`](go), the Python ones in [`python/`](python).
 Both run the same list; Python runs it through `Client`, again through
-`AsyncClient`, and then through the pydantic-ai adapter.
+`AsyncClient`, and then through the pydantic-ai adapter. The streaming cases
+are in `go/stream_test.go`, `python/test_stream.py` and
+`python/test_stream_async.py`; the TypeScript example is under [`ts/`](ts).
 
 | Scenario | Go | Python `Client` / `AsyncClient` | pydantic-ai |
 | --- | --- | --- | --- |
@@ -278,6 +292,25 @@ Both run the same list; Python runs it through `Client`, again through
 | Tools plus structured output | | | yes |
 | `NativeOutput` | | | yes |
 | Cancellation sends `cancel_call` | | | yes |
+| A streamed text Call matches its sync twin in all three formats | yes | yes | |
+| `run_stream` matches its sync twin, delivery `stream`, usage counted once | | | yes |
+| `STREAM_TOOL` deltas assemble into the tool input in all three formats | yes | yes | |
+| `STREAM_ERROR` resets and retries the same Rung | yes | yes | |
+| `STREAM_CUT` retries once or fails ambiguous by `on_ambiguous` | yes | yes | |
+| Detach leaves the Call running; `DELETE` before dispatch cancels it | yes | yes | |
+| `DELETE` on a held in-flight Attempt cancels the worker unless the provider responds first | yes | yes | |
+| Process shutdown leaves the Call running without `DELETE` | yes | yes | |
+| Attach with a cursor resumes strictly later events | yes | yes | |
+| Recovery by key replays the same Call id without a second dispatch | yes | yes | |
+| JSON methods refuse stream delivery before any request | yes | yes | |
+| Go `break` closes the body server-side; Python yields `.result` | yes | yes | |
+| A degraded Rung relays whole blocks marked `degraded_rung` | yes | yes | |
+
+`DELETE` on a held in-flight Attempt cancels the worker: the Attempt ends
+`cancelled` unless the provider's response wins first, in which case the Call
+ends `succeeded` or `failed` with that response. The scenario asserts a
+terminal Call, one Attempt, and that `call.end` and the read-back agree on the
+state and the Attempt outcome.
 
 The published-example scenario posts the reference's own `acceptCall.json`.
 `contract-test` regenerates `docs/reference/api/examples/` with `tools/docsgen`
@@ -307,6 +340,37 @@ as every other scenario. A provider `4xx` is classified `request_error`: a
 caller failure that changes no Deployment health, circuit or Rung state, so the
 scenarios after a FAIL still see the same healthy Rung.
 
+## TypeScript
+
+`just contract-test` also runs `node contract/ts/run.mjs`. The runner installs
+the pinned `eventsource-parser` with `npm ci --ignore-scripts`, extracts the
+HTTP guide's single `ts` block into `contract/ts/` so its bare import resolves
+from that tree, and runs it with Node >= 22.6 against the live stack with
+`GBX_DELIVERY=stream` for each format Alias (`contract-stream-openai`,
+`contract-stream-anthropic`, `contract-stream-bedrock`; Bedrock supplies a
+`bedrock-short-term` credential through `GBX_CREDENTIALS`). Each run asserts
+`call.end` succeeded, the dispatched Deployment, and the stub route (streaming,
+and TLS for Bedrock); stdout carries only the final answer and the `call.end`
+line. The Anthropic run sends `STREAM_ERROR`, so the example crosses a `reset`
+and must not print the discarded provisional text. A missing Node or npm
+fails, never skips. The docs tests extract the same block into the same tree.
+
+## Published-package lane
+
+`scripts/contract-published.sh <sdk-tag>` checks out that tag's `contract/`
+suite into a temporary tree and runs it unchanged against `GEARBOX_BIN`, with
+the current reference stub and an Instance whose `contract-stub` Deployment
+declares `streaming: true` (`contract-degraded`'s Rung 0
+`contract-stub-unstreamed` stays unstreamed). The Go module resolves from the
+module proxy at the tag (the `replace` is removed and asserted gone); Python
+installs `steadfast-gearbox[pydantic-ai]` from PyPI at the tag's version. After the
+released suite passes, raw-HTTP probes check `/v1/aliases` reports streaming
+and that a webhook delivery for a fresh Call is signed and carries no content.
+
+```sh
+GEARBOX_BIN=/path/to/gearbox scripts/contract-published.sh v0.2.0
+```
+
 ## Running locally
 
 `just contract-local` is the maintainer helper, not the CI path. It needs
@@ -319,7 +383,8 @@ It:
    extensions Python's ssl requires,
 3. writes the Instance file, the stub's OpenAI and Anthropic instance keys and
    three static API keys,
-4. runs `migrate`, `api` and `worker` with `GEARBOX_ENABLE_MEDIA=true`, starts
+4. runs `migrate`, `api` and `worker` with `GEARBOX_ENABLE_MEDIA=true` and
+   `GEARBOX_MAINTENANCE_SETTLEMENT_INTERVAL=2s`, starts
    the stub on its plain and TLS listeners, and exports the six variables
    above. The worker alone gets `SSL_CERT_FILE` pointing at the system roots
    plus the contract CA so its Bedrock bearer call trusts the stub's TLS
@@ -377,7 +442,8 @@ just contract-test
 The CI path is a server build that starts Gearbox and the stub itself and then
 runs `just contract-test` with the six variables set. It must create the
 instance-credential file the fragment names and start Gearbox with
-`GEARBOX_ENABLE_MEDIA=true`. Stream cases also need `GEARBOX_ENABLE_STREAMING=true`,
+`GEARBOX_ENABLE_MEDIA=true` and `GEARBOX_MAINTENANCE_SETTLEMENT_INTERVAL=2s`.
+Stream cases also need `GEARBOX_ENABLE_STREAMING=true`,
 the Anthropic key file and a raised `GEARBOX_RETRY_CALLER_CAP`. Bedrock stream
 cases also need the stub's TLS listener (`-tls-addr`, `-tls-cert`, `-tls-key`)
 serving a certificate signed by the contract CA, and the worker to trust that CA

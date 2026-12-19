@@ -233,12 +233,12 @@ contract-check:
     (cd contract/python && uv run --quiet --project ../../python mypy .)
     (cd contract/python && uv run --quiet --project ../../python pytest test_support.py)
 
-# Run the Go and Python live suites against GEARBOX_URL
+# Run the Go, Python and TypeScript live suites against GEARBOX_URL
 contract-test:
     #!/usr/bin/env bash
     set -euo pipefail
     missing=()
-    for name in GEARBOX_URL GEARBOX_KEY_SYNC GEARBOX_KEY_BULK GEARBOX_STUB_URL; do
+    for name in GEARBOX_URL GEARBOX_KEY_SYNC GEARBOX_KEY_BULK GEARBOX_KEY_STREAM GEARBOX_STUB_URL; do
         if [[ -z "${!name:-}" ]]; then
             missing+=("$name")
         fi
@@ -252,6 +252,11 @@ contract-test:
     {{ GO }} run ./tools/docsgen -spec {{ SPEC }} -out {{ DOCS_REF }} -problems-out {{ DOCS_PROBLEMS }}
     (cd contract/go && {{ GO }} test -count=1 ./...)
     (cd contract/python && uv run --quiet --project ../../python pytest)
+    if ! command -v node >/dev/null 2>&1; then
+        echo "contract-test: node >= 22.6 is required for the TypeScript example" >&2
+        exit 1
+    fi
+    node contract/ts/run.mjs
 
 # Run the reference provider stub (contract/README.md)
 contract-stub:

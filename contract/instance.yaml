@@ -45,7 +45,15 @@ callers:
         version: "1"
       - family: stub
         version: "1"
-    aliases: [contract]
+      - family: stub-degraded
+        version: "1"
+    aliases:
+      - contract
+      - contract-degraded
+      - contract-stream
+      - contract-stream-anthropic
+      - contract-stream-bedrock
+      - contract-stream-openai
     priority: interactive
     credential_providers: [openai, anthropic, bedrock]
     instance_credentials:
@@ -59,6 +67,28 @@ catalog:
     - name: contract-stub
       maker: openai
       family: stub
+      version: "1"
+      provider: openai
+      upstream_model: contract-model
+      base_url: http://127.0.0.1:8099/v1
+      capabilities:
+        context_window: 128000
+        max_output: 4096
+        streaming: false
+        native_schema: true
+        images: true
+        image_media_types: [image/png, image/jpeg, image/webp]
+        documents: true
+        document_media_types: [application/pdf]
+      service_tiers: [default]
+      prices:
+        default:
+          input_usd_per_mtok: "1.00"
+          cache_read_usd_per_mtok: "0.10"
+          output_usd_per_mtok: "2.00"
+    - name: contract-stub-unstreamed
+      maker: openai
+      family: stub-degraded
       version: "1"
       provider: openai
       upstream_model: contract-model
@@ -148,6 +178,7 @@ catalog:
           output_usd_per_mtok: "2.00"
   current:
     stub: "1"
+    stub-degraded: "1"
     stream-stub: "1"
   provider_preference: [openai]
 
@@ -156,8 +187,47 @@ aliases:
     chain:
       - family: stub
         version: "1"
+  # Degraded case: Rung 0 is an unstreamed Deployment of its own family, Rung 1
+  # a streaming Rung. The published lane flips contract-stub, never this one.
+  - name: contract-degraded
+    chain:
+      - family: stub-degraded
+        version: "1"
+      - family: stream-stub
+        version: "1"
+        provider: anthropic
+  # Stream example: one streaming Deployment per format.
+  - name: contract-stream
+    chain:
+      - family: stream-stub
+        version: "1"
+        provider: openai
+  - name: contract-stream-anthropic
+    chain:
+      - family: stream-stub
+        version: "1"
+        provider: anthropic
+  - name: contract-stream-bedrock
+    chain:
+      - family: stream-stub
+        version: "1"
+        provider: bedrock
+  - name: contract-stream-openai
+    chain:
+      - family: stream-stub
+        version: "1"
+        provider: openai
 
 admission:
   instance: {start: 10, ceiling: 40, increase_step: 1, cooldown: 30s}
+  # One permit on the Bedrock stream Deployment so a queued Call can be
+  # cancelled before dispatch while another holds the permit.
+  overrides:
+    - provider: bedrock
+      account: "123456789012"
+      region: us-east-1
+      model: contract-model
+      start: 1
+      ceiling: 1
 
 routing_rules: []

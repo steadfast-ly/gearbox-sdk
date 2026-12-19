@@ -10,6 +10,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -827,6 +828,7 @@ def _ts_body_to_json(text: str) -> object:
     quoted = re.sub(r"([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)", r'\1"\2"\3', text)
     quoted = re.sub(r'("delivery"\s*:\s*)delivery\b', r'\1"sync"', quoted)
     quoted = re.sub(r'("alias"\s*:\s*)alias\b', r'\1"chat"', quoted)
+    quoted = re.sub(r'("text"\s*:\s*)prompt\b', r'\1"contract"', quoted)
     quoted = re.sub(r",(\s*[}\]])", r"\1", quoted)
     return json.loads(quoted)
 
@@ -929,7 +931,7 @@ def test_http_guide_curl_and_typescript_match_openapi() -> None:
     assert ts_blocks, "http.md has no TypeScript example"
 
     call_request_schema = _call_request_schema(spec)
-    standard_headers = {"authorization", "content-type"}
+    standard_headers = {"accept", "authorization", "content-type"}
     curl_requests: list[tuple[str, str, set[str], object | None]] = []
     for block in bash_blocks:
         for args in _curl_commands(block):
@@ -1151,16 +1153,36 @@ def _node_command(tmp_path: Path) -> list[str]:
     return [node, *flags]
 
 
+def _ensure_ts_deps() -> None:
+    ts_dir = ROOT / "contract" / "ts"
+    npm = shutil.which("npm")
+    if npm is None:
+        pytest.fail("npm is required to install contract/ts dependencies; npm was not found")
+    result = subprocess.run(
+        [npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+        cwd=ts_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    if result.returncode != 0:
+        pytest.fail(f"npm ci in contract/ts failed: {result.stderr.strip()}")
+
+
 def _run_ts_program(
     tmp_path: Path,
     respond: Callable[[str, str, dict[str, str], bytes], ResponseTuple],
     env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, object]]]:
     runner = _node_command(tmp_path)
+    _ensure_ts_deps()
     markdown = (ROOT / "docs" / "guides" / "http.md").read_text(encoding="utf-8")
     blocks = re.findall(r"```ts\n(.*?)```", markdown, re.S)
     assert len(blocks) == 1
-    script = tmp_path / "call.mts"
+    fd, script_name = tempfile.mkstemp(prefix=".call-", suffix=".mts", dir=ROOT / "contract" / "ts")
+    os.close(fd)
+    script = Path(script_name)
     script.write_text(blocks[0], encoding="utf-8")
     server = _MockServer(respond)
     try:
@@ -1192,8 +1214,83 @@ def _run_ts_program(
             )
         requests = list(server.requests)
     finally:
+        script.unlink(missing_ok=True)
         server.close()
     return completed, requests
+
+
+def _sse_response(body: str) -> ResponseTuple:
+    return 200, {"Content-Type": "text/event-stream"}, body.encode()
+
+
+def test_http_guide_typescript_streams_to_call_end(tmp_path: Path) -> None:
+    start = {
+        "type": "call.start",
+        "id": CALL_ID,
+        "state": "running",
+        "resolved": {"chain": [], "catalog_revision": "r1", "price_revision": "p1"},
+        "flags": [],
+    }
+    delta = {"type": "block.delta", "index": 0, "delta": {"type": "text", "text": "hello"}}
+    end = {
+        **call_payload("succeeded", content=[{"type": "text", "text": "hello"}]),
+        "type": "call.end",
+    }
+    stream_body = (
+        f"event: call.start\nid: 0.0\ndata: {json.dumps(start)}\n\n"
+        f"event: block.delta\nid: 1.2\ndata: {json.dumps(delta)}\n\n"
+        f"event: call.end\ndata: {json.dumps(end)}\n\n"
+    )
+
+    def respond(
+        method: str, path: str, headers: dict[str, str], request_body: bytes
+    ) -> ResponseTuple:
+        assert method == "POST"
+        assert path == "/v1/calls"
+        assert headers["accept"] == "text/event-stream"
+        payload = json.loads(request_body)
+        assert payload["delivery"] == "stream"
+        assert payload["model"] == {"alias": "chat"}
+        assert payload["messages"][0]["content"][0]["text"] == "stream prompt"
+        return _sse_response(stream_body)
+
+    completed, requests = _run_ts_program(
+        tmp_path,
+        respond,
+        {
+            "GBX_DELIVERY": "stream",
+            "GBX_PROMPT": "stream prompt",
+            "GBX_IDEMPOTENCY_KEY": "stream-key",
+        },
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "hello" in completed.stdout
+    assert f"call id: {CALL_ID}" in completed.stdout
+    assert "call.end: succeeded" in completed.stdout
+    assert len(requests) == 1
+    assert requests[0]["headers"]["authorization"] == "Bearer test-key"
+    assert requests[0]["headers"]["idempotency-key"] == "stream-key"
+
+
+def test_http_guide_typescript_stream_without_call_end_fails(tmp_path: Path) -> None:
+    start = {
+        "type": "call.start",
+        "id": CALL_ID,
+        "state": "running",
+        "resolved": {"chain": [], "catalog_revision": "r1", "price_revision": "p1"},
+        "flags": [],
+    }
+    stream_body = f"event: call.start\nid: 0.0\ndata: {json.dumps(start)}\n\n"
+
+    def respond(
+        method: str, path: str, headers: dict[str, str], request_body: bytes
+    ) -> ResponseTuple:
+        return _sse_response(stream_body)
+
+    completed, requests = _run_ts_program(tmp_path, respond, {"GBX_DELIVERY": "stream"})
+    assert completed.returncode != 0
+    assert "call.end" in completed.stderr
+    assert len(requests) == 1
 
 
 def test_http_guide_typescript_terminal_200(tmp_path: Path) -> None:

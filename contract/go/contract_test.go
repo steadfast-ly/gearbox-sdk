@@ -29,36 +29,39 @@ import (
 // The environment the suite reads. GEARBOX_CA_FILE is optional; the rest are
 // mandatory and a run without them fails rather than skips.
 const (
-	envURL     = "GEARBOX_URL"
-	envCAFile  = "GEARBOX_CA_FILE"
-	envKeySync = "GEARBOX_KEY_SYNC"
-	envKeyBulk = "GEARBOX_KEY_BULK"
-	envStubURL = "GEARBOX_STUB_URL"
+	envURL       = "GEARBOX_URL"
+	envCAFile    = "GEARBOX_CA_FILE"
+	envKeySync   = "GEARBOX_KEY_SYNC"
+	envKeyBulk   = "GEARBOX_KEY_BULK"
+	envKeyStream = "GEARBOX_KEY_STREAM"
+	envStubURL   = "GEARBOX_STUB_URL"
 
 	// modelAlias is the Alias the Instance fragment grants both Callers.
 	modelAlias = "contract"
 )
 
 type environment struct {
-	URL     string
-	CAFile  string
-	KeySync string
-	KeyBulk string
-	StubURL string
+	URL       string
+	CAFile    string
+	KeySync   string
+	KeyBulk   string
+	KeyStream string
+	StubURL   string
 }
 
 var testEnv environment
 
 func loadEnvironment() (environment, []string) {
 	e := environment{
-		URL:     os.Getenv(envURL),
-		CAFile:  os.Getenv(envCAFile),
-		KeySync: os.Getenv(envKeySync),
-		KeyBulk: os.Getenv(envKeyBulk),
-		StubURL: os.Getenv(envStubURL),
+		URL:       os.Getenv(envURL),
+		CAFile:    os.Getenv(envCAFile),
+		KeySync:   os.Getenv(envKeySync),
+		KeyBulk:   os.Getenv(envKeyBulk),
+		KeyStream: os.Getenv(envKeyStream),
+		StubURL:   os.Getenv(envStubURL),
 	}
 	var missing []string
-	for _, name := range []string{envURL, envKeySync, envKeyBulk, envStubURL} {
+	for _, name := range []string{envURL, envKeySync, envKeyBulk, envKeyStream, envStubURL} {
 		if os.Getenv(name) == "" {
 			missing = append(missing, name)
 		}
@@ -75,6 +78,13 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	testEnv = e
+	if os.Getenv("GEARBOX_CONTRACT_STREAM_CHILD_MARKER") != "" {
+		if err := runStreamChild(); err != nil {
+			fmt.Fprintln(os.Stderr, "contract stream child:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 
@@ -214,6 +224,9 @@ func cancelAndWait(t *testing.T, client *gearbox.Client, id string) {
 // stubCall is one provider request the reference stub answered.
 type stubCall struct {
 	Index               int         `json:"index"`
+	Route               string      `json:"route"`
+	Stream              bool        `json:"stream"`
+	TLS                 bool        `json:"tls"`
 	AuthorizationSHA256 string      `json:"authorization_sha256"`
 	Model               string      `json:"model"`
 	LastUserText        string      `json:"last_user_text"`
