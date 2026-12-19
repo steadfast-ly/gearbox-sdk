@@ -1,6 +1,8 @@
 """A user-style import the mypy gate checks; pytest does not collect this file."""
 
-from gearbox import BudgetExceededError, GearboxError, QueueFullError
+from typing import Any
+
+from gearbox import BudgetExceededError, GearboxError, QueueFullError, StreamEventUnknown
 
 
 def classify(error: GearboxError) -> str:
@@ -12,3 +14,7 @@ def classify(error: GearboxError) -> str:
         return "budget"
     except GearboxError:
         return "other"
+
+
+def describe_unknown(event: StreamEventUnknown) -> tuple[str | None, str, Any]:
+    return event.id, event.type, event.data

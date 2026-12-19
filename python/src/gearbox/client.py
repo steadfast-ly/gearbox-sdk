@@ -31,6 +31,7 @@ from gearbox._gen.models import (
     Call,
     CallList,
     CallRequest,
+    CallRequestDelivery,
     CallState,
     Session,
     SessionCalls,
@@ -56,6 +57,7 @@ from gearbox.errors import (
     decode_problem_payload,
     parse_retry_after,
 )
+from gearbox.stream import STREAM_READ_TIMEOUT, AsyncCallStream, CallStream
 
 DEFAULT_RETRIES = 2
 DEFAULT_BACKOFF = 0.2
@@ -209,6 +211,27 @@ def _attach_key(exc: BaseException, key: str) -> None:
     vars(exc)["idempotency_key"] = key
 
 
+def _is_stream_delivery(request: CallRequest | Mapping[str, Any]) -> bool:
+    if isinstance(request, CallRequest):
+        return request.delivery == CallRequestDelivery.STREAM
+    delivery = request.get("delivery")
+    return delivery == CallRequestDelivery.STREAM or delivery == "stream"
+
+
+def _stream_timeout(timeout: httpx.Timeout | float | None) -> httpx.Timeout:
+    if isinstance(timeout, httpx.Timeout):
+        return httpx.Timeout(
+            connect=timeout.connect,
+            read=STREAM_READ_TIMEOUT,
+            write=timeout.write,
+            pool=timeout.pool,
+        )
+    if timeout is None:
+        return httpx.Timeout(connect=None, read=STREAM_READ_TIMEOUT, write=None, pool=None)
+    value = float(timeout)
+    return httpx.Timeout(connect=value, read=STREAM_READ_TIMEOUT, write=value, pool=value)
+
+
 def _format_time(value: datetime | date | str) -> str:
     if isinstance(value, str):
         return value
@@ -342,10 +365,11 @@ class _BaseClient:
         body: bytes | None,
         idempotency_key: str | None,
         extra: Mapping[str, str] | None,
+        accept: str = "application/json, application/problem+json",
     ) -> dict[str, str]:
         headers = {
             "Authorization": f"Bearer {token}",
-            "Accept": "application/json, application/problem+json",
+            "Accept": accept,
             "User-Agent": self._user_agent,
         }
         if body is not None:
@@ -703,9 +727,13 @@ class Client(_BaseClient):
         result and attached to any exception raised after it is generated, so a
         retry or a restarted worker can reuse it.
         """
+        if _is_stream_delivery(request):
+            raise ValueError("delivery 'stream' needs stream_call")
         key = idempotency_key or new_idempotency_key()
         try:
             model = _coerce_request(request)
+            if model.delivery == CallRequestDelivery.STREAM:
+                raise ValueError("delivery 'stream' needs stream_call")
             body = _encode_request(model)
             header = self._credentials_for(credentials).header()
             extra = {"Gearbox-Credentials": header} if header else None
@@ -727,6 +755,97 @@ class Client(_BaseClient):
             _attach_key(exc, key)
             raise
         return CreateResult(call=call, idempotency_key=key, status_code=response.status)
+
+    def stream_call(
+        self,
+        request: CallRequest | Mapping[str, Any],
+        *,
+        idempotency_key: str | None = None,
+        credentials: Mapping[str, Credential] | Credentials | None = None,
+    ) -> CallStream:
+        """Open a stream for a Call; the request is sent when the stream is entered."""
+        key = idempotency_key or new_idempotency_key()
+        try:
+            model = _coerce_request(request).model_copy(
+                update={"delivery": CallRequestDelivery.STREAM}
+            )
+            body = _encode_request(model)
+            header = self._credentials_for(credentials).header()
+            extra = {"Gearbox-Credentials": header} if header else None
+        except BaseException as exc:
+            _attach_key(exc, key)
+            raise
+        url = self._url("v1", "calls")
+
+        def open_response() -> httpx.Response:
+            token = resolve_token(self._source)
+            headers = self._headers(
+                token,
+                body=body,
+                idempotency_key=key,
+                extra=extra,
+                accept="text/event-stream",
+            )
+            return self._stream_response("POST", url, body, headers)
+
+        return CallStream(
+            open_response,
+            idempotency_key=key,
+            call_id=None,
+            cursor=None,
+            max_response_bytes=self._max_response_bytes,
+        )
+
+    def attach_stream(self, call_id: str, *, after: str | None = None) -> CallStream:
+        """Attach to an existing Call's stream, resuming after a cursor when given."""
+        url = self._url("v1", "calls", call_id, "events")
+        cursor = after if after else None
+        extra = {"Last-Event-ID": cursor} if cursor else None
+
+        def open_response() -> httpx.Response:
+            token = resolve_token(self._source)
+            headers = self._headers(
+                token,
+                body=None,
+                idempotency_key=None,
+                extra=extra,
+                accept="text/event-stream",
+            )
+            return self._stream_response("GET", url, None, headers)
+
+        return CallStream(
+            open_response,
+            idempotency_key=None,
+            call_id=call_id,
+            cursor=cursor,
+            max_response_bytes=self._max_response_bytes,
+        )
+
+    def _stream_response(
+        self,
+        method: str,
+        url: str,
+        body: bytes | None,
+        headers: Mapping[str, str],
+    ) -> httpx.Response:
+        request = self._http.build_request(
+            method,
+            url,
+            content=body,
+            headers=headers,
+            timeout=_stream_timeout(self._timeout),
+        )
+        try:
+            response = self._http.send(request, stream=True)
+        except httpx.HTTPError as exc:
+            raise TransportError(f"{method} {url}: {exc}", cause=exc) from exc
+        if response.status_code != HTTPStatus.OK:
+            try:
+                error_response = self._read_response(response)
+                raise self._problem(error_response)
+            finally:
+                response.close()
+        return response
 
     def get_call(
         self,
@@ -812,6 +931,8 @@ class Client(_BaseClient):
         ``Location``) is polled rather than returned as an error. The returned
         ``status_code`` is ``200`` on both wait paths.
         """
+        if _is_stream_delivery(request):
+            raise ValueError("delivery 'stream' needs stream_call")
         try:
             result = self.create_call(
                 request, idempotency_key=idempotency_key, credentials=credentials
@@ -1192,9 +1313,13 @@ class AsyncClient(_BaseClient):
         deadline_at: float | None = None,
     ) -> CreateResult:
         """Accept a Call. See :meth:`Client.create_call`."""
+        if _is_stream_delivery(request):
+            raise ValueError("delivery 'stream' needs stream_call")
         key = idempotency_key or new_idempotency_key()
         try:
             model = _coerce_request(request)
+            if model.delivery == CallRequestDelivery.STREAM:
+                raise ValueError("delivery 'stream' needs stream_call")
             body = _encode_request(model)
             header = self._credentials_for(credentials).header()
             extra = {"Gearbox-Credentials": header} if header else None
@@ -1216,6 +1341,114 @@ class AsyncClient(_BaseClient):
             _attach_key(exc, key)
             raise
         return CreateResult(call=call, idempotency_key=key, status_code=response.status)
+
+    def stream_call(
+        self,
+        request: CallRequest | Mapping[str, Any],
+        *,
+        idempotency_key: str | None = None,
+        credentials: Mapping[str, Credential] | Credentials | None = None,
+    ) -> AsyncCallStream:
+        """Open a stream for a Call; the request is sent when the stream is entered."""
+        key = idempotency_key or new_idempotency_key()
+        try:
+            model = _coerce_request(request).model_copy(
+                update={"delivery": CallRequestDelivery.STREAM}
+            )
+            body = _encode_request(model)
+            header = self._credentials_for(credentials).header()
+            extra = {"Gearbox-Credentials": header} if header else None
+        except BaseException as exc:
+            _attach_key(exc, key)
+            raise
+        url = self._url("v1", "calls")
+
+        async def open_response() -> httpx.Response:
+            token = await resolve_token_async(self._source)
+            headers = self._headers(
+                token,
+                body=body,
+                idempotency_key=key,
+                extra=extra,
+                accept="text/event-stream",
+            )
+            return await self._stream_response("POST", url, body, headers)
+
+        return AsyncCallStream(
+            open_response,
+            idempotency_key=key,
+            call_id=None,
+            cursor=None,
+            max_response_bytes=self._max_response_bytes,
+        )
+
+    def attach_stream(self, call_id: str, *, after: str | None = None) -> AsyncCallStream:
+        """Attach to an existing Call's stream, resuming after a cursor when given."""
+        url = self._url("v1", "calls", call_id, "events")
+        cursor = after if after else None
+        extra = {"Last-Event-ID": cursor} if cursor else None
+
+        async def open_response() -> httpx.Response:
+            token = await resolve_token_async(self._source)
+            headers = self._headers(
+                token,
+                body=None,
+                idempotency_key=None,
+                extra=extra,
+                accept="text/event-stream",
+            )
+            return await self._stream_response("GET", url, None, headers)
+
+        return AsyncCallStream(
+            open_response,
+            idempotency_key=None,
+            call_id=call_id,
+            cursor=cursor,
+            max_response_bytes=self._max_response_bytes,
+        )
+
+    async def _stream_response(
+        self,
+        method: str,
+        url: str,
+        body: bytes | None,
+        headers: Mapping[str, str],
+    ) -> httpx.Response:
+        request = self._http.build_request(
+            method,
+            url,
+            content=body,
+            headers=headers,
+            timeout=_stream_timeout(self._timeout),
+        )
+        try:
+            response = await self._http.send(request, stream=True)
+        except httpx.HTTPError as exc:
+            raise TransportError(f"{method} {url}: {exc}", cause=exc) from exc
+        if response.status_code != HTTPStatus.OK:
+            chunks: list[bytes] = []
+            total = 0
+            try:
+                try:
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > self._max_response_bytes:
+                            raise ResponseCapError(
+                                f"response exceeds the {self._max_response_bytes}-byte limit; "
+                                "raise max_response_bytes"
+                            )
+                        chunks.append(chunk)
+                except httpx.HTTPError as exc:
+                    raise ResponseError(f"reading the error response failed: {exc}") from exc
+                error_response = _Response(
+                    status=response.status_code,
+                    headers=response.headers,
+                    body=b"".join(chunks),
+                )
+                raise self._problem(error_response)
+            finally:
+                await response.aclose()
+        return response
 
     async def get_call(
         self,
@@ -1288,6 +1521,8 @@ class AsyncClient(_BaseClient):
         credentials: Mapping[str, Credential] | Credentials | None = None,
     ) -> CreateResult:
         """Accept a Call and follow it to a terminal state."""
+        if _is_stream_delivery(request):
+            raise ValueError("delivery 'stream' needs stream_call")
         try:
             result = await self.create_call(
                 request, idempotency_key=idempotency_key, credentials=credentials
