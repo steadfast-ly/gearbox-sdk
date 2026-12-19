@@ -28,6 +28,9 @@ const AttemptStateSucceeded gen.AttemptState = "succeeded"
 const CacheMarkerTtlEmpty gen.CacheMarkerTtl = ""
 const CacheMarkerTtlN1h gen.CacheMarkerTtl = "1h"
 const CacheMarkerTtlN5m gen.CacheMarkerTtl = "5m"
+const CallDeliveryAsync gen.CallDelivery = "async"
+const CallDeliveryStream gen.CallDelivery = "stream"
+const CallDeliverySync gen.CallDelivery = "sync"
 const CallFlagContextPromoted gen.CallFlag = "context_promoted"
 const CallFlagCostDivergence gen.CallFlag = "cost_divergence"
 const CallFlagCostOverReservation gen.CallFlag = "cost_over_reservation"
@@ -35,6 +38,7 @@ const CallFlagCostUnpriced gen.CallFlag = "cost_unpriced"
 const CallFlagDegradedRung gen.CallFlag = "degraded_rung"
 const CallFlagIdentityUnverified gen.CallFlag = "identity_unverified"
 const CallRequestDeliveryAsync gen.CallRequestDelivery = "async"
+const CallRequestDeliveryStream gen.CallRequestDelivery = "stream"
 const CallRequestDeliverySync gen.CallRequestDelivery = "sync"
 const CallRequestOnAmbiguousNever gen.CallRequestOnAmbiguous = "never"
 const CallRequestOnAmbiguousRetryOnce gen.CallRequestOnAmbiguous = "retry_once"
@@ -89,6 +93,27 @@ const RungValidityUsedModeForcedTool gen.RungValidityUsedMode = "forced_tool"
 const RungValidityUsedModeNative gen.RungValidityUsedMode = "native"
 const RungValidityUsedModePlainTool gen.RungValidityUsedMode = "plain_tool"
 const RungValidityUsedModePrompted gen.RungValidityUsedMode = "prompted"
+const StreamAttemptStartEventTypeAttemptStart gen.StreamAttemptStartEventType = "attempt.start"
+const StreamBlockDeltaEventDeltaTypeInputJson gen.StreamBlockDeltaEventDeltaType = "input_json"
+const StreamBlockDeltaEventDeltaTypeSignature gen.StreamBlockDeltaEventDeltaType = "signature"
+const StreamBlockDeltaEventDeltaTypeText gen.StreamBlockDeltaEventDeltaType = "text"
+const StreamBlockDeltaEventDeltaTypeThinking gen.StreamBlockDeltaEventDeltaType = "thinking"
+const StreamBlockDeltaEventTypeBlockDelta gen.StreamBlockDeltaEventType = "block.delta"
+const StreamBlockStartEventBlockTypeRedactedThinking gen.StreamBlockStartEventBlockType = "redacted_thinking"
+const StreamBlockStartEventBlockTypeText gen.StreamBlockStartEventBlockType = "text"
+const StreamBlockStartEventBlockTypeThinking gen.StreamBlockStartEventBlockType = "thinking"
+const StreamBlockStartEventBlockTypeToolUse gen.StreamBlockStartEventBlockType = "tool_use"
+const StreamBlockStartEventTypeBlockStart gen.StreamBlockStartEventType = "block.start"
+const StreamBlockStopEventTypeBlockStop gen.StreamBlockStopEventType = "block.stop"
+const StreamCallDetachedEventTypeCallDetached gen.StreamCallDetachedEventType = "call.detached"
+const StreamCallEndEventTypeCallEnd gen.StreamCallEndEventType = "call.end"
+const StreamCallStartEventTypeCallStart gen.StreamCallStartEventType = "call.start"
+const StreamCallStateEventTypeCallState gen.StreamCallStateEventType = "call.state"
+const StreamGapEventReasonExpired gen.StreamGapEventReason = "expired"
+const StreamGapEventReasonRelayStopped gen.StreamGapEventReason = "relay_stopped"
+const StreamGapEventReasonUnknownId gen.StreamGapEventReason = "unknown_id"
+const StreamGapEventTypeGap gen.StreamGapEventType = "gap"
+const StreamResetEventTypeReset gen.StreamResetEventType = "reset"
 const WebhookEventTypeCallCancelled gen.WebhookEventType = "call.cancelled"
 const WebhookEventTypeCallFailed gen.WebhookEventType = "call.failed"
 const WebhookEventTypeCallSucceeded gen.WebhookEventType = "call.succeeded"
@@ -269,6 +294,7 @@ type Call = gen.Call
     Charge int `json:"charge"`
     Content *[]gen.ResponseBlock `json:"content,omitempty"`
     CreatedAt *time.Time `json:"created_at,omitempty"`
+    Delivery *gen.CallDelivery `json:"delivery,omitempty"`
     Error *gen.Problem `json:"error,omitempty"`
     Flags []gen.CallFlag `json:"flags"`
     Fragments *gen.Fragments `json:"fragments,omitempty"`
@@ -290,6 +316,16 @@ type Call = gen.Call
     (none)
   methods (*Call):
     (none)
+type CallDelivery = gen.CallDelivery
+  underlying string
+  methods (CallDelivery):
+    Known() bool
+    String() string
+    Valid() bool
+  methods (*CallDelivery):
+    Known() bool
+    String() string
+    Valid() bool
 type CallFlag = gen.CallFlag
   underlying string
   methods (CallFlag):
@@ -967,6 +1003,255 @@ type SessionCancel = gen.SessionCancel
     (none)
   methods (*SessionCancel):
     (none)
+type StreamAttemptStartEvent = gen.StreamAttemptStartEvent
+  underlying struct {
+    Deployment string `json:"deployment"`
+    Number int `json:"number"`
+    Purpose gen.AttemptPurpose `json:"purpose"`
+    Rung int `json:"rung"`
+    Type gen.StreamAttemptStartEventType `json:"type"`
+  }
+  methods (StreamAttemptStartEvent):
+    (none)
+  methods (*StreamAttemptStartEvent):
+    (none)
+type StreamAttemptStartEventType = gen.StreamAttemptStartEventType
+  underlying string
+  methods (StreamAttemptStartEventType):
+    Valid() bool
+  methods (*StreamAttemptStartEventType):
+    Valid() bool
+type StreamBlockDeltaEvent = gen.StreamBlockDeltaEvent
+  underlying struct {
+    Delta struct { PartialJson *string `json:"partial_json,omitempty"`; Signature *string `json:"signature,omitempty"`; Text *string `json:"text,omitempty"`; Thinking *string `json:"thinking,omitempty"`; Type gen.StreamBlockDeltaEventDeltaType `json:"type"` } `json:"delta"`
+    Index int `json:"index"`
+    Type gen.StreamBlockDeltaEventType `json:"type"`
+  }
+  methods (StreamBlockDeltaEvent):
+    (none)
+  methods (*StreamBlockDeltaEvent):
+    (none)
+type StreamBlockDeltaEventDeltaType = gen.StreamBlockDeltaEventDeltaType
+  underlying string
+  methods (StreamBlockDeltaEventDeltaType):
+    Known() bool
+    String() string
+    Valid() bool
+  methods (*StreamBlockDeltaEventDeltaType):
+    Known() bool
+    String() string
+    Valid() bool
+type StreamBlockDeltaEventType = gen.StreamBlockDeltaEventType
+  underlying string
+  methods (StreamBlockDeltaEventType):
+    Valid() bool
+  methods (*StreamBlockDeltaEventType):
+    Valid() bool
+type StreamBlockStartEvent = gen.StreamBlockStartEvent
+  underlying struct {
+    Block struct { Id *string `json:"id,omitempty"`; Name *string `json:"name,omitempty"`; Type gen.StreamBlockStartEventBlockType `json:"type"` } `json:"block"`
+    Index int `json:"index"`
+    Type gen.StreamBlockStartEventType `json:"type"`
+  }
+  methods (StreamBlockStartEvent):
+    (none)
+  methods (*StreamBlockStartEvent):
+    (none)
+type StreamBlockStartEventBlockType = gen.StreamBlockStartEventBlockType
+  underlying string
+  methods (StreamBlockStartEventBlockType):
+    Known() bool
+    String() string
+    Valid() bool
+  methods (*StreamBlockStartEventBlockType):
+    Known() bool
+    String() string
+    Valid() bool
+type StreamBlockStartEventType = gen.StreamBlockStartEventType
+  underlying string
+  methods (StreamBlockStartEventType):
+    Valid() bool
+  methods (*StreamBlockStartEventType):
+    Valid() bool
+type StreamBlockStopEvent = gen.StreamBlockStopEvent
+  underlying struct {
+    Index int `json:"index"`
+    Type gen.StreamBlockStopEventType `json:"type"`
+  }
+  methods (StreamBlockStopEvent):
+    (none)
+  methods (*StreamBlockStopEvent):
+    (none)
+type StreamBlockStopEventType = gen.StreamBlockStopEventType
+  underlying string
+  methods (StreamBlockStopEventType):
+    Valid() bool
+  methods (*StreamBlockStopEventType):
+    Valid() bool
+type StreamCallDetachedEvent = gen.StreamCallDetachedEvent
+  underlying struct {
+    Ambiguous bool `json:"ambiguous"`
+    Attempts []gen.Attempt `json:"attempts"`
+    Caller *string `json:"caller,omitempty"`
+    Charge int `json:"charge"`
+    Content *[]gen.ResponseBlock `json:"content,omitempty"`
+    CreatedAt *time.Time `json:"created_at,omitempty"`
+    Delivery *gen.CallDelivery `json:"delivery,omitempty"`
+    Error *gen.Problem `json:"error,omitempty"`
+    Flags []gen.CallFlag `json:"flags"`
+    Fragments *gen.Fragments `json:"fragments,omitempty"`
+    Id uuid.UUID `json:"id"`
+    Output any `json:"output,omitempty"`
+    Principal *string `json:"principal,omitempty"`
+    Request any `json:"request,omitempty"`
+    RequestUnavailable *bool `json:"request_unavailable,omitempty"`
+    Resolved gen.Resolved `json:"resolved"`
+    ResultExpired *bool `json:"result_expired,omitempty"`
+    Session *string `json:"session,omitempty"`
+    State gen.CallState `json:"state"`
+    StopReason *gen.CallStopReason `json:"stop_reason,omitempty"`
+    Tags *map[string]string `json:"tags,omitempty"`
+    Type gen.StreamCallDetachedEventType `json:"type"`
+    Usage *gen.Usage `json:"usage,omitempty"`
+    Validity *gen.Validity `json:"validity,omitempty"`
+  }
+  methods (StreamCallDetachedEvent):
+    (none)
+  methods (*StreamCallDetachedEvent):
+    (none)
+type StreamCallDetachedEventType = gen.StreamCallDetachedEventType
+  underlying string
+  methods (StreamCallDetachedEventType):
+    Valid() bool
+  methods (*StreamCallDetachedEventType):
+    Valid() bool
+type StreamCallEndEvent = gen.StreamCallEndEvent
+  underlying struct {
+    Ambiguous bool `json:"ambiguous"`
+    Attempts []gen.Attempt `json:"attempts"`
+    Caller *string `json:"caller,omitempty"`
+    Charge int `json:"charge"`
+    Content *[]gen.ResponseBlock `json:"content,omitempty"`
+    CreatedAt *time.Time `json:"created_at,omitempty"`
+    Delivery *gen.CallDelivery `json:"delivery,omitempty"`
+    Error *gen.Problem `json:"error,omitempty"`
+    Flags []gen.CallFlag `json:"flags"`
+    Fragments *gen.Fragments `json:"fragments,omitempty"`
+    Id uuid.UUID `json:"id"`
+    Output any `json:"output,omitempty"`
+    Principal *string `json:"principal,omitempty"`
+    Request any `json:"request,omitempty"`
+    RequestUnavailable *bool `json:"request_unavailable,omitempty"`
+    Resolved gen.Resolved `json:"resolved"`
+    ResultExpired *bool `json:"result_expired,omitempty"`
+    Session *string `json:"session,omitempty"`
+    State gen.CallState `json:"state"`
+    StopReason *gen.CallStopReason `json:"stop_reason,omitempty"`
+    Tags *map[string]string `json:"tags,omitempty"`
+    Type gen.StreamCallEndEventType `json:"type"`
+    Usage *gen.Usage `json:"usage,omitempty"`
+    Validity *gen.Validity `json:"validity,omitempty"`
+  }
+  methods (StreamCallEndEvent):
+    (none)
+  methods (*StreamCallEndEvent):
+    (none)
+type StreamCallEndEventType = gen.StreamCallEndEventType
+  underlying string
+  methods (StreamCallEndEventType):
+    Valid() bool
+  methods (*StreamCallEndEventType):
+    Valid() bool
+type StreamCallStartEvent = gen.StreamCallStartEvent
+  underlying struct {
+    Flags []gen.CallFlag `json:"flags"`
+    Id uuid.UUID `json:"id"`
+    Resolved gen.Resolved `json:"resolved"`
+    State gen.CallState `json:"state"`
+    Type gen.StreamCallStartEventType `json:"type"`
+  }
+  methods (StreamCallStartEvent):
+    (none)
+  methods (*StreamCallStartEvent):
+    (none)
+type StreamCallStartEventType = gen.StreamCallStartEventType
+  underlying string
+  methods (StreamCallStartEventType):
+    Valid() bool
+  methods (*StreamCallStartEventType):
+    Valid() bool
+type StreamCallStateEvent = gen.StreamCallStateEvent
+  underlying struct {
+    NotBefore *time.Time `json:"not_before,omitempty"`
+    State gen.CallState `json:"state"`
+    Type gen.StreamCallStateEventType `json:"type"`
+  }
+  methods (StreamCallStateEvent):
+    (none)
+  methods (*StreamCallStateEvent):
+    (none)
+type StreamCallStateEventType = gen.StreamCallStateEventType
+  underlying string
+  methods (StreamCallStateEventType):
+    Valid() bool
+  methods (*StreamCallStateEventType):
+    Valid() bool
+type StreamEventUnknown = gen.StreamEventUnknown
+  underlying struct {
+    Type string `json:"type"`
+    AdditionalProperties map[string]any `json:"-"`
+  }
+  methods (StreamEventUnknown):
+    Get(string) (any, bool)
+    MarshalJSON() ([]byte, error)
+  methods (*StreamEventUnknown):
+    Get(string) (any, bool)
+    MarshalJSON() ([]byte, error)
+    Set(string, any)
+    UnmarshalJSON([]byte) error
+type StreamGapEvent = gen.StreamGapEvent
+  underlying struct {
+    Attempt int `json:"attempt"`
+    Reason gen.StreamGapEventReason `json:"reason"`
+    Type gen.StreamGapEventType `json:"type"`
+  }
+  methods (StreamGapEvent):
+    (none)
+  methods (*StreamGapEvent):
+    (none)
+type StreamGapEventReason = gen.StreamGapEventReason
+  underlying string
+  methods (StreamGapEventReason):
+    Known() bool
+    String() string
+    Valid() bool
+  methods (*StreamGapEventReason):
+    Known() bool
+    String() string
+    Valid() bool
+type StreamGapEventType = gen.StreamGapEventType
+  underlying string
+  methods (StreamGapEventType):
+    Valid() bool
+  methods (*StreamGapEventType):
+    Valid() bool
+type StreamResetEvent = gen.StreamResetEvent
+  underlying struct {
+    Attempt int `json:"attempt"`
+    Purpose gen.AttemptPurpose `json:"purpose"`
+    Rung int `json:"rung"`
+    Type gen.StreamResetEventType `json:"type"`
+  }
+  methods (StreamResetEvent):
+    (none)
+  methods (*StreamResetEvent):
+    (none)
+type StreamResetEventType = gen.StreamResetEventType
+  underlying string
+  methods (StreamResetEventType):
+    Valid() bool
+  methods (*StreamResetEventType):
+    Valid() bool
 type TokenSource func(context.Context) (string, error)
   methods (TokenSource):
     (none)
@@ -1172,6 +1457,7 @@ type gen.Call struct {
   Charge int `json:"charge"`
   Content *[]gen.ResponseBlock `json:"content,omitempty"`
   CreatedAt *time.Time `json:"created_at,omitempty"`
+  Delivery *gen.CallDelivery `json:"delivery,omitempty"`
   Error *gen.Problem `json:"error,omitempty"`
   Flags []gen.CallFlag `json:"flags"`
   Fragments *gen.Fragments `json:"fragments,omitempty"`
@@ -1193,6 +1479,15 @@ type gen.Call struct {
     (none)
   methods (*gen.Call):
     (none)
+type gen.CallDelivery string
+  methods (gen.CallDelivery):
+    Known() bool
+    String() string
+    Valid() bool
+  methods (*gen.CallDelivery):
+    Known() bool
+    String() string
+    Valid() bool
 type gen.CallFlag string
   methods (gen.CallFlag):
     Known() bool
@@ -1694,6 +1989,231 @@ type gen.SessionCancel struct {
     (none)
   methods (*gen.SessionCancel):
     (none)
+type gen.StreamAttemptStartEvent struct {
+  Deployment string `json:"deployment"`
+  Number int `json:"number"`
+  Purpose gen.AttemptPurpose `json:"purpose"`
+  Rung int `json:"rung"`
+  Type gen.StreamAttemptStartEventType `json:"type"`
+}
+  methods (gen.StreamAttemptStartEvent):
+    (none)
+  methods (*gen.StreamAttemptStartEvent):
+    (none)
+type gen.StreamAttemptStartEventType string
+  methods (gen.StreamAttemptStartEventType):
+    Valid() bool
+  methods (*gen.StreamAttemptStartEventType):
+    Valid() bool
+type gen.StreamBlockDeltaEvent struct {
+  Delta struct { PartialJson *string `json:"partial_json,omitempty"`; Signature *string `json:"signature,omitempty"`; Text *string `json:"text,omitempty"`; Thinking *string `json:"thinking,omitempty"`; Type gen.StreamBlockDeltaEventDeltaType `json:"type"` } `json:"delta"`
+  Index int `json:"index"`
+  Type gen.StreamBlockDeltaEventType `json:"type"`
+}
+  methods (gen.StreamBlockDeltaEvent):
+    (none)
+  methods (*gen.StreamBlockDeltaEvent):
+    (none)
+type gen.StreamBlockDeltaEventDeltaType string
+  methods (gen.StreamBlockDeltaEventDeltaType):
+    Known() bool
+    String() string
+    Valid() bool
+  methods (*gen.StreamBlockDeltaEventDeltaType):
+    Known() bool
+    String() string
+    Valid() bool
+type gen.StreamBlockDeltaEventType string
+  methods (gen.StreamBlockDeltaEventType):
+    Valid() bool
+  methods (*gen.StreamBlockDeltaEventType):
+    Valid() bool
+type gen.StreamBlockStartEvent struct {
+  Block struct { Id *string `json:"id,omitempty"`; Name *string `json:"name,omitempty"`; Type gen.StreamBlockStartEventBlockType `json:"type"` } `json:"block"`
+  Index int `json:"index"`
+  Type gen.StreamBlockStartEventType `json:"type"`
+}
+  methods (gen.StreamBlockStartEvent):
+    (none)
+  methods (*gen.StreamBlockStartEvent):
+    (none)
+type gen.StreamBlockStartEventBlockType string
+  methods (gen.StreamBlockStartEventBlockType):
+    Known() bool
+    String() string
+    Valid() bool
+  methods (*gen.StreamBlockStartEventBlockType):
+    Known() bool
+    String() string
+    Valid() bool
+type gen.StreamBlockStartEventType string
+  methods (gen.StreamBlockStartEventType):
+    Valid() bool
+  methods (*gen.StreamBlockStartEventType):
+    Valid() bool
+type gen.StreamBlockStopEvent struct {
+  Index int `json:"index"`
+  Type gen.StreamBlockStopEventType `json:"type"`
+}
+  methods (gen.StreamBlockStopEvent):
+    (none)
+  methods (*gen.StreamBlockStopEvent):
+    (none)
+type gen.StreamBlockStopEventType string
+  methods (gen.StreamBlockStopEventType):
+    Valid() bool
+  methods (*gen.StreamBlockStopEventType):
+    Valid() bool
+type gen.StreamCallDetachedEvent struct {
+  Ambiguous bool `json:"ambiguous"`
+  Attempts []gen.Attempt `json:"attempts"`
+  Caller *string `json:"caller,omitempty"`
+  Charge int `json:"charge"`
+  Content *[]gen.ResponseBlock `json:"content,omitempty"`
+  CreatedAt *time.Time `json:"created_at,omitempty"`
+  Delivery *gen.CallDelivery `json:"delivery,omitempty"`
+  Error *gen.Problem `json:"error,omitempty"`
+  Flags []gen.CallFlag `json:"flags"`
+  Fragments *gen.Fragments `json:"fragments,omitempty"`
+  Id uuid.UUID `json:"id"`
+  Output any `json:"output,omitempty"`
+  Principal *string `json:"principal,omitempty"`
+  Request any `json:"request,omitempty"`
+  RequestUnavailable *bool `json:"request_unavailable,omitempty"`
+  Resolved gen.Resolved `json:"resolved"`
+  ResultExpired *bool `json:"result_expired,omitempty"`
+  Session *string `json:"session,omitempty"`
+  State gen.CallState `json:"state"`
+  StopReason *gen.CallStopReason `json:"stop_reason,omitempty"`
+  Tags *map[string]string `json:"tags,omitempty"`
+  Type gen.StreamCallDetachedEventType `json:"type"`
+  Usage *gen.Usage `json:"usage,omitempty"`
+  Validity *gen.Validity `json:"validity,omitempty"`
+}
+  methods (gen.StreamCallDetachedEvent):
+    (none)
+  methods (*gen.StreamCallDetachedEvent):
+    (none)
+type gen.StreamCallDetachedEventType string
+  methods (gen.StreamCallDetachedEventType):
+    Valid() bool
+  methods (*gen.StreamCallDetachedEventType):
+    Valid() bool
+type gen.StreamCallEndEvent struct {
+  Ambiguous bool `json:"ambiguous"`
+  Attempts []gen.Attempt `json:"attempts"`
+  Caller *string `json:"caller,omitempty"`
+  Charge int `json:"charge"`
+  Content *[]gen.ResponseBlock `json:"content,omitempty"`
+  CreatedAt *time.Time `json:"created_at,omitempty"`
+  Delivery *gen.CallDelivery `json:"delivery,omitempty"`
+  Error *gen.Problem `json:"error,omitempty"`
+  Flags []gen.CallFlag `json:"flags"`
+  Fragments *gen.Fragments `json:"fragments,omitempty"`
+  Id uuid.UUID `json:"id"`
+  Output any `json:"output,omitempty"`
+  Principal *string `json:"principal,omitempty"`
+  Request any `json:"request,omitempty"`
+  RequestUnavailable *bool `json:"request_unavailable,omitempty"`
+  Resolved gen.Resolved `json:"resolved"`
+  ResultExpired *bool `json:"result_expired,omitempty"`
+  Session *string `json:"session,omitempty"`
+  State gen.CallState `json:"state"`
+  StopReason *gen.CallStopReason `json:"stop_reason,omitempty"`
+  Tags *map[string]string `json:"tags,omitempty"`
+  Type gen.StreamCallEndEventType `json:"type"`
+  Usage *gen.Usage `json:"usage,omitempty"`
+  Validity *gen.Validity `json:"validity,omitempty"`
+}
+  methods (gen.StreamCallEndEvent):
+    (none)
+  methods (*gen.StreamCallEndEvent):
+    (none)
+type gen.StreamCallEndEventType string
+  methods (gen.StreamCallEndEventType):
+    Valid() bool
+  methods (*gen.StreamCallEndEventType):
+    Valid() bool
+type gen.StreamCallStartEvent struct {
+  Flags []gen.CallFlag `json:"flags"`
+  Id uuid.UUID `json:"id"`
+  Resolved gen.Resolved `json:"resolved"`
+  State gen.CallState `json:"state"`
+  Type gen.StreamCallStartEventType `json:"type"`
+}
+  methods (gen.StreamCallStartEvent):
+    (none)
+  methods (*gen.StreamCallStartEvent):
+    (none)
+type gen.StreamCallStartEventType string
+  methods (gen.StreamCallStartEventType):
+    Valid() bool
+  methods (*gen.StreamCallStartEventType):
+    Valid() bool
+type gen.StreamCallStateEvent struct {
+  NotBefore *time.Time `json:"not_before,omitempty"`
+  State gen.CallState `json:"state"`
+  Type gen.StreamCallStateEventType `json:"type"`
+}
+  methods (gen.StreamCallStateEvent):
+    (none)
+  methods (*gen.StreamCallStateEvent):
+    (none)
+type gen.StreamCallStateEventType string
+  methods (gen.StreamCallStateEventType):
+    Valid() bool
+  methods (*gen.StreamCallStateEventType):
+    Valid() bool
+type gen.StreamEventUnknown struct {
+  Type string `json:"type"`
+  AdditionalProperties map[string]any `json:"-"`
+}
+  methods (gen.StreamEventUnknown):
+    Get(string) (any, bool)
+    MarshalJSON() ([]byte, error)
+  methods (*gen.StreamEventUnknown):
+    Get(string) (any, bool)
+    MarshalJSON() ([]byte, error)
+    Set(string, any)
+    UnmarshalJSON([]byte) error
+type gen.StreamGapEvent struct {
+  Attempt int `json:"attempt"`
+  Reason gen.StreamGapEventReason `json:"reason"`
+  Type gen.StreamGapEventType `json:"type"`
+}
+  methods (gen.StreamGapEvent):
+    (none)
+  methods (*gen.StreamGapEvent):
+    (none)
+type gen.StreamGapEventReason string
+  methods (gen.StreamGapEventReason):
+    Known() bool
+    String() string
+    Valid() bool
+  methods (*gen.StreamGapEventReason):
+    Known() bool
+    String() string
+    Valid() bool
+type gen.StreamGapEventType string
+  methods (gen.StreamGapEventType):
+    Valid() bool
+  methods (*gen.StreamGapEventType):
+    Valid() bool
+type gen.StreamResetEvent struct {
+  Attempt int `json:"attempt"`
+  Purpose gen.AttemptPurpose `json:"purpose"`
+  Rung int `json:"rung"`
+  Type gen.StreamResetEventType `json:"type"`
+}
+  methods (gen.StreamResetEvent):
+    (none)
+  methods (*gen.StreamResetEvent):
+    (none)
+type gen.StreamResetEventType string
+  methods (gen.StreamResetEventType):
+    Valid() bool
+  methods (*gen.StreamResetEventType):
+    Valid() bool
 type gen.Tool struct {
   Cache *gen.CacheMarker `json:"cache,omitempty"`
   Description *string `json:"description,omitempty"`

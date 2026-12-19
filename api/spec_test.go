@@ -46,6 +46,7 @@ func TestSpecDeclaresTheCallerAPI(t *testing.T) {
 		{"/v1/calls", "post", "acceptCall"},
 		{"/v1/calls/{id}", "get", "getCall"},
 		{"/v1/calls/{id}", "delete", "cancelCall"},
+		{"/v1/calls/{id}/events", "get", "streamCallEvents"},
 		{"/v1/sessions/{id}", "get", "getSession"},
 		{"/v1/sessions/{id}/calls", "get", "listSessionCalls"},
 		{"/v1/sessions/{id}/calls", "delete", "cancelSession"},
