@@ -554,6 +554,143 @@ func mustParse(t *testing.T, data []byte) map[string]any {
 	return doc
 }
 
+func TestTransformAliasesWave2StreamFields(t *testing.T) {
+	doc := mustTransform(t, string(loadWave2Fixture(t)))
+	for _, tc := range []struct {
+		schema string
+		prop   string
+		want   string
+		items  bool
+	}{
+		{"StreamCallStartEvent", "state", "CallState", false},
+		{"StreamCallStartEvent", "flags", "CallFlag", true},
+		{"StreamCallStateEvent", "state", "CallState", false},
+		{"StreamAttemptStartEvent", "purpose", "AttemptPurpose", false},
+		{"StreamResetEvent", "purpose", "AttemptPurpose", false},
+	} {
+		prop := propertyOf(t, schemaOf(t, doc, tc.schema), tc.prop)
+		if tc.items {
+			prop = prop["items"].(map[string]any)
+		}
+		if got := refOf(t, prop); got != "#/components/schemas/"+tc.want {
+			t.Errorf("%s.%s ref = %q, want %s", tc.schema, tc.prop, got, tc.want)
+		}
+	}
+	for _, name := range []string{
+		"StreamCallStartEventState",
+		"StreamCallStartEventFlag",
+		"StreamCallStateEventState",
+		"StreamAttemptStartEventPurpose",
+		"StreamResetEventPurpose",
+	} {
+		if _, ok := doc["components"].(map[string]any)["schemas"].(map[string]any)[name]; ok {
+			t.Errorf("duplicate schema %s was materialised", name)
+		}
+	}
+	names := oneOfNames(t, doc, "StreamEvent")
+	if got := names["type"]; got != "StreamEventUnknown" {
+		t.Fatalf("StreamEvent fallback branch = %q, want StreamEventUnknown", got)
+	}
+	_ = schemaOf(t, doc, "StreamEventUnknown")
+}
+
+func TestWave2TransformKeepsEveryOpenEnum(t *testing.T) {
+	_, names, err := transform(loadWave2Fixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := map[string]bool{}
+	for _, name := range names {
+		set[name] = true
+	}
+	for _, name := range gen.OpenEnums {
+		if !set[name] {
+			t.Errorf("open enum %s did not survive the transform", name)
+		}
+	}
+	if !set["RungValidityUsedMode"] {
+		t.Error("RungValidityUsedMode was collapsed into RungValidityMode")
+	}
+	for _, name := range []string{
+		"CallDelivery",
+		"StreamGapEventReason",
+		"StreamBlockStartEventBlockType",
+		"StreamBlockDeltaEventDeltaType",
+	} {
+		if !set[name] {
+			t.Errorf("new open enum %s was not materialised", name)
+		}
+	}
+}
+
+func TestTransformAliasKeepsSourceDescription(t *testing.T) {
+	doc := mustTransform(t, `
+openapi: 3.1.0
+info: {title: t, version: "1"}
+paths: {}
+components:
+  schemas:
+    Call:
+      type: object
+      properties:
+        state:
+          type: string
+          description: the Call's state
+          x-open-enum: [accepted, running]
+    StreamCallStartEvent:
+      type: object
+      properties:
+        state:
+          type: string
+          description: the state when the stream opened
+          x-open-enum: [accepted, running]
+`)
+	state := propertyOf(t, schemaOf(t, doc, "StreamCallStartEvent"), "state")
+	if got := refOf(t, state); got != "#/components/schemas/CallState" {
+		t.Fatalf("state ref = %q", got)
+	}
+	if got := state["description"]; got != "the state when the stream opened" {
+		t.Fatalf("state description = %v", got)
+	}
+	if got := schemaOf(t, doc, "CallState")["description"]; got != "the Call's state" {
+		t.Fatalf("CallState description = %v", got)
+	}
+}
+
+func TestTransformRefusesAnAliasWithDifferentValues(t *testing.T) {
+	_, err := Transform([]byte(`
+openapi: 3.1.0
+info: {title: t, version: "1"}
+paths: {}
+components:
+  schemas:
+    Call:
+      type: object
+      properties:
+        state:
+          type: string
+          x-open-enum: [accepted]
+    StreamCallStartEvent:
+      type: object
+      properties:
+        state:
+          type: string
+          x-open-enum: [running]
+`))
+	if err == nil || !strings.Contains(err.Error(), "aliases CallState with different values") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func loadWave2Fixture(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/wave2-stream.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 func TestEveryContractOpenEnumHasHelpers(t *testing.T) {
 	data, err := os.ReadFile("../../api/openapi.yaml")
 	if err != nil {

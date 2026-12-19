@@ -131,6 +131,58 @@ func generatePages(t *testing.T) map[string]string {
 	return readTree(t, dir)
 }
 
+func TestReferenceRendersAllOfMembers(t *testing.T) {
+	doc, err := load("testdata/allof.yaml")
+	if err != nil {
+		t.Fatalf("load fixture: %v", err)
+	}
+	dir := t.TempDir()
+	if err := generate(doc, dir); err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	page := readTree(t, dir)["schemas.md"]
+	for _, want := range []string{
+		"{: #schema-StreamCallEndEvent }",
+		"| `id` | string | yes |",
+		"| `state` | string, one of `accepted`, `running` (OPEN) | yes |",
+		"| `type` | one of `call.end` | yes |",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("schemas.md does not contain %q", want)
+		}
+	}
+}
+
+func TestReferenceMergesNestedAllOf(t *testing.T) {
+	doc, err := load("testdata/allof.yaml")
+	if err != nil {
+		t.Fatalf("load fixture: %v", err)
+	}
+	dir := t.TempDir()
+	if err := generate(doc, dir); err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	page := readTree(t, dir)["schemas.md"]
+	anchor := "{: #schema-Outer }"
+	outer := page[strings.Index(page, anchor)+len(anchor):]
+	if next := strings.Index(outer, "{: #schema-"); next >= 0 {
+		outer = outer[:next]
+	}
+	last := -1
+	for _, name := range []string{"own", "base", "inner", "middle", "extra"} {
+		row := "| `" + name + "` | string | yes |"
+		index := strings.Index(outer, row)
+		if index < 0 {
+			t.Errorf("Outer section does not contain %q", row)
+			continue
+		}
+		if index < last {
+			t.Errorf("Outer property %s is out of merge order", name)
+		}
+		last = index
+	}
+}
+
 func declaredStatuses(t *testing.T, doc *document) map[string][]int {
 	t.Helper()
 	r := &renderer{doc: doc, res: &resolver{doc: doc}}

@@ -54,6 +54,25 @@ INLINE_NAMES: dict[str, str] = {
     "/components/schemas/AliasesView/properties/structured_output/properties/repairs": (
         "StructuredOutputRepairs"
     ),
+    "/components/schemas/StreamEvent/oneOf/10": "StreamEventUnknown",
+    "/components/schemas/StreamBlockStartEvent/properties/block": "StreamBlock",
+    "/components/schemas/StreamBlockStartEvent/properties/block/properties/type": (
+        "StreamBlockStartEventBlockType"
+    ),
+    "/components/schemas/StreamBlockDeltaEvent/properties/delta": "StreamDelta",
+    "/components/schemas/StreamBlockDeltaEvent/properties/delta/properties/type": (
+        "StreamBlockDeltaEventDeltaType"
+    ),
+}
+
+# Stream fields whose members equal an existing enum reuse that class rather
+# than generating a duplicate.
+ENUM_ALIASES: dict[str, str] = {
+    "/components/schemas/StreamCallStartEvent/properties/state": "CallState",
+    "/components/schemas/StreamCallStartEvent/properties/flags/items": "CallFlag",
+    "/components/schemas/StreamCallStateEvent/properties/state": "CallState",
+    "/components/schemas/StreamAttemptStartEvent/properties/purpose": "AttemptPurpose",
+    "/components/schemas/StreamResetEvent/properties/purpose": "AttemptPurpose",
 }
 
 
@@ -146,6 +165,7 @@ class ModelSpec:
     request: bool
     fields: list[FieldSpec]
     arbitrary: bool = False
+    base: str | None = None
 
 
 class Builder:
@@ -153,11 +173,14 @@ class Builder:
         self.document = document
         self.schemas: dict[str, Any] = document["components"]["schemas"]
         self.request_schemas: set[str] = set()
+        self.branch_schemas: set[str] = set()
         self.enums: dict[str, EnumSpec] = {}
         self.models: dict[str, ModelSpec] = {}
         self.aliases: dict[str, str] = {}
+        self.pending_aliases: dict[str, tuple[str, list[str]]] = {}
         self.inline_pointer: dict[str, str] = {}
         self._collect_request_schemas()
+        self._collect_branch_schemas()
 
     # -- contract navigation -------------------------------------------------
 
@@ -173,6 +196,25 @@ class Builder:
                 target = target[segment]
             value = target
         return value
+
+    def _collect_branch_schemas(self) -> None:
+        def walk(node: Any) -> None:
+            if isinstance(node, dict):
+                for variant in node.get("oneOf", []):
+                    if isinstance(variant, dict) and isinstance(
+                        variant.get("$ref"), str
+                    ):
+                        self.branch_schemas.add(variant["$ref"].rsplit("/", 1)[-1])
+                    walk(variant)
+                for key, value in node.items():
+                    if key != "oneOf":
+                        walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        for schema in self.schemas.values():
+            walk(schema)
 
     def _collect_request_schemas(self) -> None:
         roots: list[Any] = []
@@ -245,6 +287,9 @@ class Builder:
         owner: str,
         prop: str,
         request: bool,
+        *,
+        branch_property: bool = False,
+        branch_variant: bool = False,
     ) -> str:
         if not isinstance(schema, dict):
             return "Any"
@@ -254,11 +299,26 @@ class Builder:
         schema = self.resolve(schema)
         if "oneOf" in schema:
             parts = [
-                self.type_for(variant, f"{pointer}/oneOf/{index}", owner, prop, request)
+                self.type_for(
+                    variant,
+                    f"{pointer}/oneOf/{index}",
+                    owner,
+                    prop,
+                    request,
+                    branch_variant=True,
+                )
                 for index, variant in enumerate(schema["oneOf"])
             ]
             return " | ".join(dict.fromkeys(parts))
         if "x-open-enum" in schema or "enum" in schema:
+            if "x-open-enum" not in schema and not request and branch_property:
+                values = schema.get("enum")
+                if (
+                    isinstance(values, list)
+                    and len(values) == 1
+                    and isinstance(values[0], str)
+                ):
+                    return f"Literal[{values[0]!r}]"
             return self.enum_for(pointer, owner, prop, schema, request)
         kind = schema.get("type")
         if kind == "string":
@@ -291,7 +351,9 @@ class Builder:
             properties = schema.get("properties")
             if properties:
                 name = self.model_name(pointer, owner, prop)
-                self.build_model(name, schema, request, pointer)
+                self.build_model(
+                    name, schema, request, pointer, branch=branch_variant
+                )
                 return name
             extra = schema.get("additionalProperties")
             if isinstance(extra, dict):
@@ -310,9 +372,13 @@ class Builder:
         schema: dict[str, Any],
         request: bool,
     ) -> str:
+        values = list(schema.get("x-open-enum", schema.get("enum", [])))
+        alias = ENUM_ALIASES.get(pointer)
+        if alias is not None:
+            self.pending_aliases[pointer] = (alias, values)
+            return alias
         name = self.enum_name(pointer, owner, prop)
         existing = self.enums.get(name)
-        values = list(schema.get("x-open-enum", schema.get("enum", [])))
         if existing is not None:
             if existing.values != values:
                 raise GenerationError(
@@ -337,18 +403,28 @@ class Builder:
         schema: dict[str, Any],
         request: bool,
         pointer: str,
+        branch: bool = False,
     ) -> None:
         if name in self.models:
             return
+        branch = branch or name in self.branch_schemas
         ref = schema.get("$ref")
         if isinstance(ref, str):
             self.aliases[name] = ref.rsplit("/", 1)[-1]
             return
         schema = self.resolve(schema)
+        if "allOf" in schema:
+            self.build_all_of(name, schema, request, pointer, branch=branch)
+            return
         if "oneOf" in schema:
             parts = [
                 self.type_for(
-                    variant, f"{pointer}/oneOf/{index}", name, "value", request
+                    variant,
+                    f"{pointer}/oneOf/{index}",
+                    name,
+                    "value",
+                    request,
+                    branch_variant=True,
                 )
                 for index, variant in enumerate(schema["oneOf"])
             ]
@@ -367,6 +443,7 @@ class Builder:
                 f"{pointer}/properties/{prop}",
                 request,
                 prop in required,
+                branch=branch,
             )
             for prop, prop_schema in properties.items()
         ]
@@ -379,6 +456,68 @@ class Builder:
             arbitrary=arbitrary,
         )
 
+    def build_all_of(
+        self,
+        name: str,
+        schema: dict[str, Any],
+        request: bool,
+        pointer: str,
+        branch: bool = False,
+    ) -> None:
+        base: str | None = None
+        properties: dict[str, Any] = {}
+        pointers: dict[str, str] = {}
+        required: set[str] = set()
+        for index, raw in enumerate(schema["allOf"]):
+            member_pointer = f"{pointer}/allOf/{index}"
+            if isinstance(raw, dict) and isinstance(raw.get("$ref"), str):
+                if base is not None:
+                    raise GenerationError(f"{pointer} allOf has more than one base")
+                base = raw["$ref"].rsplit("/", 1)[-1]
+                if base not in self.schemas:
+                    raise GenerationError(
+                        f"{pointer} allOf base {base} is not a schema"
+                    )
+                self.build_model(
+                    base,
+                    self.schemas[base],
+                    base in self.request_schemas,
+                    f"/components/schemas/{base}",
+                )
+                continue
+            member = self.resolve(raw)
+            if not isinstance(member, dict) or not member.get("properties"):
+                raise GenerationError(
+                    f"{member_pointer} is not an allOf member with properties"
+                )
+            for prop, prop_schema in member["properties"].items():
+                properties[prop] = prop_schema
+                pointers[prop] = f"{member_pointer}/properties/{prop}"
+            required.update(member.get("required", []))
+        if base is None:
+            raise GenerationError(f"{pointer} allOf has no referenced base")
+        fields = [
+            self.build_field(
+                name,
+                prop,
+                prop_schema,
+                pointers[prop],
+                request,
+                prop in required,
+                branch=branch,
+            )
+            for prop, prop_schema in properties.items()
+        ]
+        arbitrary = any("GearboxError" in field.annotation for field in fields)
+        self.models[name] = ModelSpec(
+            name=name,
+            doc=docstring(schema.get("description")),
+            request=request,
+            fields=fields,
+            arbitrary=arbitrary,
+            base=base,
+        )
+
     def build_field(
         self,
         owner: str,
@@ -387,13 +526,16 @@ class Builder:
         pointer: str,
         request: bool,
         required: bool,
+        branch: bool = False,
     ) -> FieldSpec:
         raw = schema
         override = FIELD_OVERRIDES.get((owner, prop))
         if override is not None:
             annotation = override
         else:
-            annotation = self.type_for(raw, pointer, owner, prop, request)
+            annotation = self.type_for(
+                raw, pointer, owner, prop, request, branch_property=branch
+            )
         schema = (
             self.resolve(raw) if isinstance(raw, dict) and "$ref" not in raw else raw
         )
@@ -438,6 +580,16 @@ class Builder:
         for name, schema in self.schemas.items():
             request = name in self.request_schemas
             self.build_model(name, schema, request, f"/components/schemas/{name}")
+        for pointer, (alias, values) in self.pending_aliases.items():
+            existing = self.enums.get(alias)
+            if existing is None:
+                raise GenerationError(
+                    f"{pointer} aliases {alias}, which has not been generated"
+                )
+            if existing.values != values:
+                raise GenerationError(
+                    f"{pointer} aliases {alias} with different values"
+                )
         return self.render()
 
     def problem_types(self) -> list[str]:
@@ -463,10 +615,18 @@ class Builder:
         out: list[str] = [HEADER, ""]
         out.append("from __future__ import annotations")
         out.append("")
+        uses_literal = any(
+            "Literal[" in field.annotation
+            for spec in self.models.values()
+            for field in spec.fields
+        )
+        typing_imports = ["Annotated", "Any", "ClassVar"]
+        if uses_literal:
+            typing_imports.append("Literal")
         out.append("import re")
         out.append("from datetime import date, datetime")
         out.append("from enum import StrEnum")
-        out.append("from typing import Annotated, Any, ClassVar")
+        out.append("from typing import " + ", ".join(typing_imports))
         out.append("")
         out.append(
             "from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, "
@@ -577,7 +737,8 @@ class Builder:
         ]
 
     def render_model(self, spec: ModelSpec) -> list[str]:
-        lines: list[str] = [f"class {spec.name}(BaseModel):"]
+        base = spec.base or "BaseModel"
+        lines: list[str] = [f"class {spec.name}({base}):"]
         doc = spec.doc.rstrip("\n")
         if doc:
             lines.append(doc)

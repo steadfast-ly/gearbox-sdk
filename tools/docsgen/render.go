@@ -597,6 +597,8 @@ func (r *renderer) typeCell(s *schema) string {
 		return "string, one of " + enumList(s.OpenEnum) + " (OPEN)"
 	case len(s.Enum) > 0:
 		return "one of " + enumList(s.Enum)
+	case len(s.AllOf) > 0:
+		return r.typeCell(r.mergedAllOf(s))
 	case len(s.OneOf) > 0:
 		parts := make([]string, 0, len(s.OneOf))
 		for _, alt := range s.OneOf {
@@ -709,6 +711,61 @@ func hasInlineUnion(s *schema) bool {
 		return true
 	}
 	return false
+}
+
+// mergedAllOf returns an allOf schema with its members' properties and
+// required fields merged, following member references.
+func (r *renderer) mergedAllOf(s *schema) *schema {
+	merged := &schema{
+		Description:          s.Description,
+		AdditionalProperties: s.AdditionalProperties,
+	}
+	properties := &orderedSchemas{Map: map[string]*schema{}}
+	seenRequired := map[string]bool{}
+	for _, name := range s.Required {
+		seenRequired[name] = true
+		merged.Required = append(merged.Required, name)
+	}
+	if s.Properties != nil {
+		for _, name := range s.Properties.Order {
+			properties.Order = append(properties.Order, name)
+			properties.Map[name] = s.Properties.Map[name]
+		}
+	}
+	var add func(*schema)
+	add = func(member *schema) {
+		member = r.res.schema(member)
+		if member == nil {
+			return
+		}
+		for _, sub := range member.AllOf {
+			add(sub)
+		}
+		if member.Properties != nil {
+			for _, name := range member.Properties.Order {
+				if _, ok := properties.Map[name]; !ok {
+					properties.Order = append(properties.Order, name)
+				}
+				properties.Map[name] = member.Properties.Map[name]
+			}
+		}
+		for _, name := range member.Required {
+			if !seenRequired[name] {
+				seenRequired[name] = true
+				merged.Required = append(merged.Required, name)
+			}
+		}
+		if merged.AdditionalProperties == nil {
+			merged.AdditionalProperties = member.AdditionalProperties
+		}
+	}
+	for _, member := range s.AllOf {
+		add(member)
+	}
+	if len(properties.Order) > 0 {
+		merged.Properties = properties
+	}
+	return merged
 }
 
 // fieldRows renders a schema's inline members. A referenced schema is
@@ -930,6 +987,10 @@ func (r *renderer) writeSchema(b *strings.Builder, s *schema) {
 		return
 	}
 	writeParagraph(b, s.Description)
+	if len(s.AllOf) > 0 {
+		s = r.mergedAllOf(s)
+		s.Description = ""
+	}
 	if len(s.OneOf) > 0 {
 		b.WriteString("One of:\n\n")
 		for _, alt := range s.OneOf {

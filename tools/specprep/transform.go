@@ -29,6 +29,16 @@ var arrayEnumNames = map[string]string{
 	"ContentRead.sources.items": "ContentReadSource",
 }
 
+// enumAliases maps a field onto an existing named open enum whose members
+// equal its own. Only these fields reuse a name; nothing is matched by value.
+var enumAliases = map[string]string{
+	"StreamAttemptStartEvent.purpose":  "AttemptPurpose",
+	"StreamCallStartEvent.flags.items": "CallFlag",
+	"StreamCallStartEvent.state":       "CallState",
+	"StreamCallStateEvent.state":       "CallState",
+	"StreamResetEvent.purpose":         "AttemptPurpose",
+}
+
 // oneOfBranchNames overrides the name derived from a branch's discriminating
 // required property. The key is the union's Go name plus that property, or the
 // union's Go name alone for a branch with no required property. The generated
@@ -36,6 +46,7 @@ var arrayEnumNames = map[string]string{
 var oneOfBranchNames = map[string]string{
 	"ModelRef.family":       "Selector",
 	"CallRequestToolChoice": "Mode",
+	"StreamEvent.type":      "Unknown",
 }
 
 // Transform rewrites the document and returns it as YAML.
@@ -290,12 +301,16 @@ func (t *transformer) walkSchema(schemaName string, node map[string]any, path []
 		if err := checkEnumSchema(node); err != nil {
 			return fmt.Errorf("%s: %w", schemaName, err)
 		}
+		source := schemaName + "." + strings.Join(path, ".")
+		if alias, ok := enumAliases[enumKey(schemaName, path, items)]; ok {
+			return t.replaceWithAlias(node, alias, values, source)
+		}
 		name, err := t.enumName(schemaName, path, items)
 		if err != nil {
 			return err
 		}
 		description, _ := node["description"].(string)
-		if err := t.addEnum(name, values, description, schemaName+"."+strings.Join(path, ".")); err != nil {
+		if err := t.addEnum(name, values, description, source); err != nil {
 			return err
 		}
 		replaceWithRef(node, name)
@@ -321,12 +336,37 @@ func (t *transformer) walkSchema(schemaName string, node map[string]any, path []
 	return nil
 }
 
+func enumKey(schemaName string, path []string, items bool) string {
+	key := schemaName + "." + strings.Join(path, ".")
+	if items {
+		key += ".items"
+	}
+	return key
+}
+
+func (t *transformer) replaceWithAlias(node map[string]any, target string, values []string, source string) error {
+	known, ok := t.values[target]
+	if !ok {
+		return fmt.Errorf("open enum at %s aliases %s, which is not an open enum", source, target)
+	}
+	if !sameValues(known, values) {
+		return fmt.Errorf("open enum at %s aliases %s with different values", source, target)
+	}
+	description, _ := node["description"].(string)
+	replaceWithRef(node, target)
+	// oapi-codegen prefers a $ref sibling description over the target's.
+	if description != "" {
+		node["description"] = description
+	}
+	return nil
+}
+
 func (t *transformer) enumName(schemaName string, path []string, items bool) (string, error) {
 	if items {
-		key := schemaName + "." + strings.Join(path, ".") + ".items"
+		key := enumKey(schemaName, path, true)
 		name, ok := arrayEnumNames[key]
 		if !ok {
-			return "", fmt.Errorf("open enum on %s has no Go name; add it to arrayEnumNames", key)
+			return "", fmt.Errorf("open enum on %s has no Go name; add it to arrayEnumNames or enumAliases", key)
 		}
 		return name, nil
 	}
