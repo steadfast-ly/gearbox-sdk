@@ -11,6 +11,7 @@ var OpenEnums = []string{
 	"AttemptOutcome",
 	"AttemptPurpose",
 	"AttemptState",
+	"CallDelivery",
 	"CallFlag",
 	"CallState",
 	"CallStopReason",
@@ -22,6 +23,9 @@ var OpenEnums = []string{
 	"ResponseBlockType",
 	"RungValidityMode",
 	"RungValidityUsedMode",
+	"StreamBlockDeltaEventDeltaType",
+	"StreamBlockStartEventBlockType",
+	"StreamGapEventReason",
 	"WebhookEventType",
 }
 
@@ -72,6 +76,12 @@ func (e AttemptState) Known() bool { return e.Valid() }
 
 // String returns the value unchanged.
 func (e AttemptState) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e CallDelivery) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e CallDelivery) String() string { return string(e) }
 
 // Known reports whether the value is one the contract defines.
 func (e CallFlag) Known() bool { return e.Valid() }
@@ -148,6 +158,24 @@ func (e RungValidityUsedMode) Known() bool { return e.Valid() }
 
 // String returns the value unchanged.
 func (e RungValidityUsedMode) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e StreamBlockDeltaEventDeltaType) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e StreamBlockDeltaEventDeltaType) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e StreamBlockStartEventBlockType) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e StreamBlockStartEventBlockType) String() string { return string(e) }
+
+// Known reports whether the value is one the contract defines.
+func (e StreamGapEventReason) Known() bool { return e.Valid() }
+
+// String returns the value unchanged.
+func (e StreamGapEventReason) String() string { return string(e) }
 
 // Known reports whether the value is one the contract defines.
 func (e WebhookEventType) Known() bool { return e.Valid() }

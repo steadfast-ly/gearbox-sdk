@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Annotated, Any, ClassVar
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, GetCoreSchemaHandler
 from pydantic_core import core_schema
@@ -64,6 +64,7 @@ class ThinkingEffortLevel(StrEnum):
 class CallRequestDelivery(StrEnum):
     SYNC = "sync"
     ASYNC = "async"
+    STREAM = "stream"
 
 
 class CallRequestOnAmbiguous(StrEnum):
@@ -117,6 +118,13 @@ class CallState(OpenEnum):
     def terminal(self) -> bool:
         """Whether the state is one the contract fixes as terminal."""
         return str(self) in {"succeeded", "failed", "cancelled"}
+
+
+class CallDelivery(OpenEnum):
+    _KNOWN_VALUES = frozenset({"sync", "async", "stream"})
+    SYNC: ClassVar[CallDelivery]
+    ASYNC: ClassVar[CallDelivery]
+    STREAM: ClassVar[CallDelivery]
 
 
 class CallFlag(OpenEnum):
@@ -251,6 +259,29 @@ class ResponseBlockType(OpenEnum):
     TOOL_RESULT: ClassVar[ResponseBlockType]
     THINKING: ClassVar[ResponseBlockType]
     REDACTED_THINKING: ClassVar[ResponseBlockType]
+
+
+class StreamGapEventReason(OpenEnum):
+    _KNOWN_VALUES = frozenset({"expired", "unknown_id", "relay_stopped"})
+    EXPIRED: ClassVar[StreamGapEventReason]
+    UNKNOWN_ID: ClassVar[StreamGapEventReason]
+    RELAY_STOPPED: ClassVar[StreamGapEventReason]
+
+
+class StreamBlockStartEventBlockType(OpenEnum):
+    _KNOWN_VALUES = frozenset({"text", "tool_use", "thinking", "redacted_thinking"})
+    TEXT: ClassVar[StreamBlockStartEventBlockType]
+    TOOL_USE: ClassVar[StreamBlockStartEventBlockType]
+    THINKING: ClassVar[StreamBlockStartEventBlockType]
+    REDACTED_THINKING: ClassVar[StreamBlockStartEventBlockType]
+
+
+class StreamBlockDeltaEventDeltaType(OpenEnum):
+    _KNOWN_VALUES = frozenset({"text", "input_json", "thinking", "signature"})
+    TEXT: ClassVar[StreamBlockDeltaEventDeltaType]
+    INPUT_JSON: ClassVar[StreamBlockDeltaEventDeltaType]
+    THINKING: ClassVar[StreamBlockDeltaEventDeltaType]
+    SIGNATURE: ClassVar[StreamBlockDeltaEventDeltaType]
 
 
 class WebhookEventType(OpenEnum):
@@ -435,6 +466,7 @@ class Call(BaseModel):
 
     id: str
     state: CallState
+    delivery: CallDelivery | None = Field(default=None)
     charge: int = Field(ge=0)
     ambiguous: bool
     flags: list[CallFlag]
@@ -648,6 +680,132 @@ class ResponseBlock(BaseModel):
     thinking: str | None = Field(default=None)
     signature: str | None = Field(default=None)
     data: str | None = Field(default=None)
+
+
+class StreamEventUnknown(BaseModel):
+    """Forward-compatible fallback for future event types added to the open stream vocabulary."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: str
+
+
+class StreamCallStartEvent(BaseModel):
+    """Payload of the initial `call.start` SSE event, always emitted first on a stream or re-attach."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: Literal["call.start"]
+    id: str
+    state: CallState
+    resolved: Resolved
+    flags: list[CallFlag]
+
+
+class StreamCallStateEvent(BaseModel):
+    """Payload of the `call.state` SSE event, emitted on every non-terminal state transition after `call.start` (for example, when parked on a Retry-After between A..."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: Literal["call.state"]
+    state: CallState
+    not_before: datetime | None = Field(default=None)
+
+
+class StreamAttemptStartEvent(BaseModel):
+    """Payload of the `attempt.start` SSE event, emitted when an Attempt is dispatched (including on retries, repairs, and Rung fallovers)."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: Literal["attempt.start"]
+    number: int = Field(ge=1)
+    purpose: AttemptPurpose
+    rung: int = Field(ge=0)
+    deployment: str
+
+
+class StreamResetEvent(BaseModel):
+    """Payload of the `reset` SSE event, emitted just before a later Attempt's `attempt.start` when the reader has received blocks since the previous `reset` (or re..."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: Literal["reset"]
+    attempt: int = Field(ge=1)
+    purpose: AttemptPurpose
+    rung: int = Field(ge=0)
+
+
+class StreamGapEvent(BaseModel):
+    """Payload of the `gap` SSE event, emitted when events the reader should have received are missing."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: Literal["gap"]
+    reason: StreamGapEventReason
+    attempt: int = Field(ge=0)
+
+
+class StreamBlock(BaseModel):
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: StreamBlockStartEventBlockType
+    id: str | None = Field(default=None)
+    name: str | None = Field(default=None)
+
+
+class StreamBlockStartEvent(BaseModel):
+    """Payload of the `block.start` SSE event, opening a provisional content block within the current Attempt."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: Literal["block.start"]
+    index: int = Field(ge=0)
+    block: StreamBlock
+
+
+class StreamDelta(BaseModel):
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: StreamBlockDeltaEventDeltaType
+    text: str | None = Field(default=None)
+    partial_json: str | None = Field(default=None)
+    thinking: str | None = Field(default=None)
+    signature: str | None = Field(default=None)
+
+
+class StreamBlockDeltaEvent(BaseModel):
+    """Payload of the `block.delta` SSE event, carrying an incremental provisional fragment for an open content block."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: Literal["block.delta"]
+    index: int = Field(ge=0)
+    delta: StreamDelta
+
+
+class StreamBlockStopEvent(BaseModel):
+    """Payload of the `block.stop` SSE event, closing a provisional content block within the current Attempt."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: Literal["block.stop"]
+    index: int = Field(ge=0)
+
+
+class StreamCallEndEvent(Call):
+    """Payload of the final `call.end` SSE event on a terminal Call: the exact `Call` body a sync `200` carries (`content`, `output`, `stop_reason`, `usage`, `attem..."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: Literal["call.end"]
+
+
+class StreamCallDetachedEvent(Call):
+    """Payload of the final `call.detached` SSE event when the stream ends before the Call reaches a terminal state (stream window elapsed, replica draining, or slo..."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: Literal["call.detached"]
 
 
 class Session(BaseModel):
@@ -984,6 +1142,19 @@ class ContentRead(BaseModel):
 
 # The contract's oneOf shapes, named for the public API.
 ModelRef = AliasRef | SelectorRef | DeploymentRef
+StreamEvent = (
+    StreamCallStartEvent
+    | StreamCallStateEvent
+    | StreamAttemptStartEvent
+    | StreamResetEvent
+    | StreamGapEvent
+    | StreamBlockStartEvent
+    | StreamBlockDeltaEvent
+    | StreamBlockStopEvent
+    | StreamCallEndEvent
+    | StreamCallDetachedEvent
+    | StreamEventUnknown
+)
 
 for _model in (
     Problem,
@@ -1016,6 +1187,19 @@ for _model in (
     RepairError,
     RungValidity,
     ResponseBlock,
+    StreamEventUnknown,
+    StreamCallStartEvent,
+    StreamCallStateEvent,
+    StreamAttemptStartEvent,
+    StreamResetEvent,
+    StreamGapEvent,
+    StreamBlock,
+    StreamBlockStartEvent,
+    StreamDelta,
+    StreamBlockDeltaEvent,
+    StreamBlockStopEvent,
+    StreamCallEndEvent,
+    StreamCallDetachedEvent,
     Session,
     SessionCalls,
     SessionCancel,
@@ -1060,6 +1244,7 @@ __all__ = (
     "CacheMarker",
     "CacheMarkerTtl",
     "Call",
+    "CallDelivery",
     "CallFlag",
     "CallList",
     "CallRequest",
@@ -1122,6 +1307,23 @@ __all__ = (
     "Session",
     "SessionCalls",
     "SessionCancel",
+    "StreamAttemptStartEvent",
+    "StreamBlock",
+    "StreamBlockDeltaEvent",
+    "StreamBlockDeltaEventDeltaType",
+    "StreamBlockStartEvent",
+    "StreamBlockStartEventBlockType",
+    "StreamBlockStopEvent",
+    "StreamCallDetachedEvent",
+    "StreamCallEndEvent",
+    "StreamCallStartEvent",
+    "StreamCallStateEvent",
+    "StreamDelta",
+    "StreamEvent",
+    "StreamEventUnknown",
+    "StreamGapEvent",
+    "StreamGapEventReason",
+    "StreamResetEvent",
     "StructuredOutput",
     "StructuredOutputRepairs",
     "ThinkingBudget",

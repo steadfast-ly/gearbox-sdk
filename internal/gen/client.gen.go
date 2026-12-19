@@ -165,6 +165,27 @@ func (e CacheMarkerTtl) Valid() bool {
 	}
 }
 
+// Defines values for CallDelivery.
+const (
+	CallDeliveryAsync  CallDelivery = "async"
+	CallDeliveryStream CallDelivery = "stream"
+	CallDeliverySync   CallDelivery = "sync"
+)
+
+// Valid indicates whether the value is a known member of the CallDelivery enum.
+func (e CallDelivery) Valid() bool {
+	switch e {
+	case CallDeliveryAsync:
+		return true
+	case CallDeliveryStream:
+		return true
+	case CallDeliverySync:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CallFlag.
 const (
 	CallFlagContextPromoted     CallFlag = "context_promoted"
@@ -197,14 +218,17 @@ func (e CallFlag) Valid() bool {
 
 // Defines values for CallRequestDelivery.
 const (
-	CallRequestDeliveryAsync CallRequestDelivery = "async"
-	CallRequestDeliverySync  CallRequestDelivery = "sync"
+	CallRequestDeliveryAsync  CallRequestDelivery = "async"
+	CallRequestDeliveryStream CallRequestDelivery = "stream"
+	CallRequestDeliverySync   CallRequestDelivery = "sync"
 )
 
 // Valid indicates whether the value is a known member of the CallRequestDelivery enum.
 func (e CallRequestDelivery) Valid() bool {
 	switch e {
 	case CallRequestDeliveryAsync:
+		return true
+	case CallRequestDeliveryStream:
 		return true
 	case CallRequestDeliverySync:
 		return true
@@ -576,6 +600,225 @@ func (e RungValidityUsedMode) Valid() bool {
 	}
 }
 
+// Defines values for StreamAttemptStartEventType.
+const (
+	StreamAttemptStartEventTypeAttemptStart StreamAttemptStartEventType = "attempt.start"
+)
+
+// Valid indicates whether the value is a known member of the StreamAttemptStartEventType enum.
+func (e StreamAttemptStartEventType) Valid() bool {
+	switch e {
+	case StreamAttemptStartEventTypeAttemptStart:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamBlockDeltaEventType.
+const (
+	StreamBlockDeltaEventTypeBlockDelta StreamBlockDeltaEventType = "block.delta"
+)
+
+// Valid indicates whether the value is a known member of the StreamBlockDeltaEventType enum.
+func (e StreamBlockDeltaEventType) Valid() bool {
+	switch e {
+	case StreamBlockDeltaEventTypeBlockDelta:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamBlockDeltaEventDeltaType.
+const (
+	StreamBlockDeltaEventDeltaTypeInputJson StreamBlockDeltaEventDeltaType = "input_json"
+	StreamBlockDeltaEventDeltaTypeSignature StreamBlockDeltaEventDeltaType = "signature"
+	StreamBlockDeltaEventDeltaTypeText      StreamBlockDeltaEventDeltaType = "text"
+	StreamBlockDeltaEventDeltaTypeThinking  StreamBlockDeltaEventDeltaType = "thinking"
+)
+
+// Valid indicates whether the value is a known member of the StreamBlockDeltaEventDeltaType enum.
+func (e StreamBlockDeltaEventDeltaType) Valid() bool {
+	switch e {
+	case StreamBlockDeltaEventDeltaTypeInputJson:
+		return true
+	case StreamBlockDeltaEventDeltaTypeSignature:
+		return true
+	case StreamBlockDeltaEventDeltaTypeText:
+		return true
+	case StreamBlockDeltaEventDeltaTypeThinking:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamBlockStartEventType.
+const (
+	StreamBlockStartEventTypeBlockStart StreamBlockStartEventType = "block.start"
+)
+
+// Valid indicates whether the value is a known member of the StreamBlockStartEventType enum.
+func (e StreamBlockStartEventType) Valid() bool {
+	switch e {
+	case StreamBlockStartEventTypeBlockStart:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamBlockStartEventBlockType.
+const (
+	StreamBlockStartEventBlockTypeRedactedThinking StreamBlockStartEventBlockType = "redacted_thinking"
+	StreamBlockStartEventBlockTypeText             StreamBlockStartEventBlockType = "text"
+	StreamBlockStartEventBlockTypeThinking         StreamBlockStartEventBlockType = "thinking"
+	StreamBlockStartEventBlockTypeToolUse          StreamBlockStartEventBlockType = "tool_use"
+)
+
+// Valid indicates whether the value is a known member of the StreamBlockStartEventBlockType enum.
+func (e StreamBlockStartEventBlockType) Valid() bool {
+	switch e {
+	case StreamBlockStartEventBlockTypeRedactedThinking:
+		return true
+	case StreamBlockStartEventBlockTypeText:
+		return true
+	case StreamBlockStartEventBlockTypeThinking:
+		return true
+	case StreamBlockStartEventBlockTypeToolUse:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamBlockStopEventType.
+const (
+	StreamBlockStopEventTypeBlockStop StreamBlockStopEventType = "block.stop"
+)
+
+// Valid indicates whether the value is a known member of the StreamBlockStopEventType enum.
+func (e StreamBlockStopEventType) Valid() bool {
+	switch e {
+	case StreamBlockStopEventTypeBlockStop:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamCallDetachedEventType.
+const (
+	StreamCallDetachedEventTypeCallDetached StreamCallDetachedEventType = "call.detached"
+)
+
+// Valid indicates whether the value is a known member of the StreamCallDetachedEventType enum.
+func (e StreamCallDetachedEventType) Valid() bool {
+	switch e {
+	case StreamCallDetachedEventTypeCallDetached:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamCallEndEventType.
+const (
+	StreamCallEndEventTypeCallEnd StreamCallEndEventType = "call.end"
+)
+
+// Valid indicates whether the value is a known member of the StreamCallEndEventType enum.
+func (e StreamCallEndEventType) Valid() bool {
+	switch e {
+	case StreamCallEndEventTypeCallEnd:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamCallStartEventType.
+const (
+	StreamCallStartEventTypeCallStart StreamCallStartEventType = "call.start"
+)
+
+// Valid indicates whether the value is a known member of the StreamCallStartEventType enum.
+func (e StreamCallStartEventType) Valid() bool {
+	switch e {
+	case StreamCallStartEventTypeCallStart:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamCallStateEventType.
+const (
+	StreamCallStateEventTypeCallState StreamCallStateEventType = "call.state"
+)
+
+// Valid indicates whether the value is a known member of the StreamCallStateEventType enum.
+func (e StreamCallStateEventType) Valid() bool {
+	switch e {
+	case StreamCallStateEventTypeCallState:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamGapEventType.
+const (
+	StreamGapEventTypeGap StreamGapEventType = "gap"
+)
+
+// Valid indicates whether the value is a known member of the StreamGapEventType enum.
+func (e StreamGapEventType) Valid() bool {
+	switch e {
+	case StreamGapEventTypeGap:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamGapEventReason.
+const (
+	StreamGapEventReasonExpired      StreamGapEventReason = "expired"
+	StreamGapEventReasonRelayStopped StreamGapEventReason = "relay_stopped"
+	StreamGapEventReasonUnknownId    StreamGapEventReason = "unknown_id"
+)
+
+// Valid indicates whether the value is a known member of the StreamGapEventReason enum.
+func (e StreamGapEventReason) Valid() bool {
+	switch e {
+	case StreamGapEventReasonExpired:
+		return true
+	case StreamGapEventReasonRelayStopped:
+		return true
+	case StreamGapEventReasonUnknownId:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StreamResetEventType.
+const (
+	StreamResetEventTypeReset StreamResetEventType = "reset"
+)
+
+// Valid indicates whether the value is a known member of the StreamResetEventType enum.
+func (e StreamResetEventType) Valid() bool {
+	switch e {
+	case StreamResetEventTypeReset:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WebhookEventType.
 const (
 	WebhookEventTypeCallCancelled WebhookEventType = "call.cancelled"
@@ -826,6 +1069,10 @@ type Call struct {
 	// CreatedAt When the Call was accepted. The list's ordering key.
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 
+	// Delivery How the Call was accepted: `sync`, `async`, or `stream`. OPEN: a
+	// client passes an unknown value through.
+	Delivery *CallDelivery `json:"delivery,omitempty"`
+
 	// Error A failed Call's embedded problem. Its `type` is the failure code
 	// the Call ended on, e.g. `identity_mismatch` when a supplied
 	// credential's verified identity
@@ -841,7 +1088,8 @@ type Call struct {
 	Error *Problem `json:"error,omitempty"`
 
 	// Flags What the Call degraded. `degraded_rung` marks a capability skip of
-	// the Rung that would have been dispatched first, or a supplied
+	// the Rung that would have been dispatched first, a Rung that ran
+	// unstreamed for a `delivery: stream` Call, or a supplied
 	// credential's rejection that fell the Call over;
 	// `cost_over_reservation` marks an Attempt that charged more than its
 	// reservation; `cost_unpriced` marks an Attempt whose charge is an
@@ -933,6 +1181,10 @@ type Call struct {
 	Validity *Validity `json:"validity,omitempty"`
 }
 
+// CallDelivery How the Call was accepted: `sync`, `async`, or `stream`. OPEN: a
+// client passes an unknown value through.
+type CallDelivery string
+
 // CallFlag defines model for CallFlag.
 type CallFlag string
 
@@ -953,8 +1205,14 @@ type CallRequest struct {
 	// DeadlineSeconds The execution deadline, which survives a disconnect. Capped by the
 	// Instance's maximum execution deadline (1 h by default); omitted means
 	// the cap.
-	DeadlineSeconds *int                 `json:"deadline_seconds,omitempty"`
-	Delivery        *CallRequestDelivery `json:"delivery,omitempty"`
+	DeadlineSeconds *int `json:"deadline_seconds,omitempty"`
+
+	// Delivery `sync` waits up to `wait_seconds` for a terminal JSON `Call`;
+	// `async` returns `202` at once; `stream` opens a `200
+	// text/event-stream` response (Rungs whose Deployment does not declare
+	// `streaming` run unstreamed and relay their blocks whole marked
+	// `degraded_rung`, honouring `on_degraded: fail`).
+	Delivery *CallRequestDelivery `json:"delivery,omitempty"`
 
 	// MaxCost A ceiling on the Call's cumulative charge, in micro-USD.
 	MaxCost *int `json:"max_cost,omitempty"`
@@ -1011,13 +1269,19 @@ type CallRequest struct {
 	// TopP Passed only to Rungs that declare the `sampling` capability.
 	TopP *float32 `json:"top_p,omitempty"`
 
-	// WaitSeconds How long a sync Call waits, capped by the Instance's maximum wait
-	// (25 s by default). Omitted means the cap: the wait is as long as the
-	// Instance allows.
+	// WaitSeconds For `sync`, how long the Call waits, capped by the Instance's
+	// maximum wait (25 s by default); omitted means the cap. For `stream`,
+	// the stream window in seconds, capped by the Instance's maximum
+	// stream window (15 min by default); omitted means the cap, and `0`
+	// emits `call.start` then `call.detached` at once.
 	WaitSeconds *int `json:"wait_seconds,omitempty"`
 }
 
-// CallRequestDelivery defines model for CallRequest.Delivery.
+// CallRequestDelivery `sync` waits up to `wait_seconds` for a terminal JSON `Call`;
+// `async` returns `202` at once; `stream` opens a `200
+// text/event-stream` response (Rungs whose Deployment does not declare
+// `streaming` run unstreamed and relay their blocks whole marked
+// `degraded_rung`, honouring `on_degraded: fail`).
 type CallRequestDelivery string
 
 // CallRequestOnAmbiguous Defaults to the Caller's config, then the Instance's.
@@ -1724,6 +1988,478 @@ type SessionCancel struct {
 	More bool `json:"more"`
 }
 
+// StreamAttemptStartEvent Payload of the `attempt.start` SSE event, emitted when an Attempt is
+// dispatched (including on retries, repairs, and Rung fallovers). Carries
+// SSE `id: <number>.0`.
+type StreamAttemptStartEvent struct {
+	// Deployment The Deployment id this Attempt targets.
+	Deployment string `json:"deployment"`
+
+	// Number 1-based Attempt number within the Call.
+	Number int `json:"number"`
+
+	// Purpose `initial`, `repair`, `re_ask`, `downgrade`, `truncation`. OPEN.
+	Purpose AttemptPurpose `json:"purpose"`
+
+	// Rung 0-based Rung position in the Call's resolved Chain.
+	Rung int                         `json:"rung"`
+	Type StreamAttemptStartEventType `json:"type"`
+}
+
+// StreamAttemptStartEventType defines model for StreamAttemptStartEvent.Type.
+type StreamAttemptStartEventType string
+
+// StreamBlockDeltaEvent Payload of the `block.delta` SSE event, carrying an incremental
+// provisional fragment for an open content block. Carries SSE
+// `id: <attempt>.<seq>`.
+type StreamBlockDeltaEvent struct {
+	Delta struct {
+		// PartialJson Incremental JSON fragment for `input_json` deltas.
+		PartialJson *string `json:"partial_json,omitempty"`
+
+		// Signature Reserved incremental reasoning signature for `signature` deltas.
+		Signature *string `json:"signature,omitempty"`
+
+		// Text Incremental text for `text` deltas.
+		Text *string `json:"text,omitempty"`
+
+		// Thinking Reserved incremental reasoning text for `thinking` deltas.
+		Thinking *string `json:"thinking,omitempty"`
+
+		// Type `text`, `input_json`, `thinking`, `signature`. OPEN. `thinking`
+		// and `signature` are reserved and not emitted on streams.
+		Type StreamBlockDeltaEventDeltaType `json:"type"`
+	} `json:"delta"`
+	Index int                       `json:"index"`
+	Type  StreamBlockDeltaEventType `json:"type"`
+}
+
+// StreamBlockDeltaEventType defines model for StreamBlockDeltaEvent.Type.
+type StreamBlockDeltaEventType string
+
+// StreamBlockDeltaEventDeltaType `text`, `input_json`, `thinking`, `signature`. OPEN. `thinking`
+// and `signature` are reserved and not emitted on streams.
+type StreamBlockDeltaEventDeltaType string
+
+// StreamBlockStartEvent Payload of the `block.start` SSE event, opening a provisional content
+// block within the current Attempt. Carries SSE `id: <attempt>.<seq>`.
+type StreamBlockStartEvent struct {
+	Block struct {
+		// Id Tool call id for `tool_use` blocks.
+		Id *string `json:"id,omitempty"`
+
+		// Name Tool name for `tool_use` blocks.
+		Name *string `json:"name,omitempty"`
+
+		// Type `text`, `tool_use`, `thinking`, `redacted_thinking`. OPEN.
+		// Reasoning blocks are reserved and not emitted on streams.
+		Type StreamBlockStartEventBlockType `json:"type"`
+	} `json:"block"`
+
+	// Index 0-based content block index within the Attempt.
+	Index int                       `json:"index"`
+	Type  StreamBlockStartEventType `json:"type"`
+}
+
+// StreamBlockStartEventType defines model for StreamBlockStartEvent.Type.
+type StreamBlockStartEventType string
+
+// StreamBlockStartEventBlockType `text`, `tool_use`, `thinking`, `redacted_thinking`. OPEN.
+// Reasoning blocks are reserved and not emitted on streams.
+type StreamBlockStartEventBlockType string
+
+// StreamBlockStopEvent Payload of the `block.stop` SSE event, closing a provisional content
+// block within the current Attempt. Carries SSE `id: <attempt>.<seq>`.
+type StreamBlockStopEvent struct {
+	Index int                      `json:"index"`
+	Type  StreamBlockStopEventType `json:"type"`
+}
+
+// StreamBlockStopEventType defines model for StreamBlockStopEvent.Type.
+type StreamBlockStopEventType string
+
+// StreamCallDetachedEvent Payload of the final `call.detached` SSE event when the stream ends
+// before the Call reaches a terminal state (stream window elapsed, replica
+// draining, or slow reader detached): the Call's metadata as it stands,
+// with `type` set to `call.detached`. Carries no SSE `id:` line.
+type StreamCallDetachedEvent struct {
+	Ambiguous bool `json:"ambiguous"`
+
+	// Attempts One entry per dispatched Attempt. Empty until an Attempt has run.
+	Attempts []Attempt `json:"attempts"`
+
+	// Caller The Caller that sent the Call. Present on the list and the single read.
+	Caller *string `json:"caller,omitempty"`
+
+	// Charge Micro-USD charged so far.
+	Charge int `json:"charge"`
+
+	// Content A succeeded Call's answer, while the sealed response is inside the
+	// Replay window. A list, a Session read, a DELETE and a webhook
+	// payload never carry it.
+	Content *[]ResponseBlock `json:"content,omitempty"`
+
+	// CreatedAt When the Call was accepted. The list's ordering key.
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+
+	// Delivery How the Call was accepted: `sync`, `async`, or `stream`. OPEN: a
+	// client passes an unknown value through.
+	Delivery *CallDelivery `json:"delivery,omitempty"`
+
+	// Error A failed Call's embedded problem. Its `type` is the failure code
+	// the Call ended on, e.g. `identity_mismatch` when a supplied
+	// credential's verified identity
+	// lies outside the Caller's declared organisation identities, or
+	// `unsupported_by_worker` when a worker cannot run the stored
+	// request a later wave wrote. The `detail` is prose; for
+	// `unsupported_by_worker` it names the reason class
+	// (`unknown_member`, `delivery`, or `block_kind`), a set that is
+	// open: clients must tolerate new classes. The Call ends
+	// `ambiguous` instead when an earlier Attempt may have executed.
+	// For `identity_mismatch`, the detail names the
+	// credential fingerprint, never the foreign identity.
+	Error *Problem `json:"error,omitempty"`
+
+	// Flags What the Call degraded. `degraded_rung` marks a capability skip of
+	// the Rung that would have been dispatched first, a Rung that ran
+	// unstreamed for a `delivery: stream` Call, or a supplied
+	// credential's rejection that fell the Call over;
+	// `cost_over_reservation` marks an Attempt that charged more than its
+	// reservation; `cost_unpriced` marks an Attempt whose charge is an
+	// estimate (the Attempt's `cost_flags` name the reason);
+	// `cost_divergence` marks a charge Gearbox computed that differs from
+	// the provider's reported cost beyond tolerance; `context_promoted`
+	// marks a prompt the Caller's opt-in moved to a larger-context Rung;
+	// `identity_unverified` marks a Call dispatched on a supplied
+	// credential whose identity no source could establish.
+	// OPEN: values are added, never removed.
+	Flags []CallFlag `json:"flags"`
+
+	// Fragments The schema guarantee's content for one Call: the raw answers, what local
+	// repair changed, the text the classification dropped, the repair payloads
+	// the model was sent and the last raw answer on a failure. Sealed and
+	// returned only on a content path.
+	Fragments *Fragments         `json:"fragments,omitempty"`
+	Id        openapi_types.UUID `json:"id"`
+
+	// Output The validated JSON answer when the Call sent an `output_schema` or a
+	// forced client tool: the candidate after local repair, as the
+	// Caller's original schema accepts it. It is
+	// whatever JSON value that schema allows — an object, an array or a
+	// scalar — so it is deliberately unconstrained here. Content, so it
+	// appears only on a content path.
+	Output interface{} `json:"output,omitempty"`
+
+	// Principal The end-user identifier the Caller recorded. A grant read replaces
+	// it with an Instance-HMAC pseudonym.
+	Principal *string `json:"principal,omitempty"`
+
+	// Request The stored request in Gearbox's internal shape
+	// (`model_request.Messages[].Blocks[]`), returned only on the content
+	// path (`?content=true`). An `image` or `document` block keeps its
+	// accepted members: a `base64` source keeps the Caller's `Data` as
+	// accepted, while an `s3` source is shown as the reference member
+	// `source` (`{"type":"s3","media_type":"...","uri":"...","version_id":"...","sha256":"..."}`,
+	// only the non-empty fields) and never the fetched bytes. Unknown or
+	// wrong-typed members are dropped; a block carrying one becomes a
+	// placeholder object with `Kind` (the original kind string, or
+	// `unknown`), `Placeholder: true`, and the string members `MediaType`,
+	// `SHA256`, `S3URI` and `S3VersionID` when the stored block carried
+	// them; a placeholder never carries inline data. It never appears on a
+	// metadata read. Absent when `request_unavailable` is true.
+	Request interface{} `json:"request,omitempty"`
+
+	// RequestUnavailable The Call's stored request was present but could not be parsed or
+	// had no locatable model_request, so it is withheld: the metadata is
+	// answered without `request`. Content reads only.
+	RequestUnavailable *bool    `json:"request_unavailable,omitempty"`
+	Resolved           Resolved `json:"resolved"`
+
+	// ResultExpired The Call succeeded but its sealed response outlived the Replay
+	// window: the metadata is answered and the result never comes back.
+	ResultExpired *bool `json:"result_expired,omitempty"`
+
+	// Session The Session the Call belongs to, when it named one.
+	Session *string `json:"session,omitempty"`
+
+	// State One of `accepted`, `running`, `waiting`, `succeeded`, `failed`,
+	// `cancelled`. OPEN: a client passes an unknown value through.
+	State CallState `json:"state"`
+
+	// StopReason Why generation stopped: `end_turn`, `tool_use`, `max_tokens`,
+	// `context_window_exceeded` (the input left no room for the answer, so
+	// it is truncated without the larger-budget retry), `stop_sequence`,
+	// `content_filter`, `other`. OPEN. Only present on a content path: the
+	// operator metadata read (`GET /v1/operator/calls/{id}` without
+	// `?content=true`) never carries it.
+	StopReason *CallStopReason `json:"stop_reason,omitempty"`
+
+	// Tags The tags the Caller attached. A grant read replaces the values of
+	// the keys the Caller marked personal with Instance-HMAC pseudonyms.
+	Tags *map[string]string          `json:"tags,omitempty"`
+	Type StreamCallDetachedEventType `json:"type"`
+
+	// Usage One Attempt's token accounting. The four input buckets are disjoint and
+	// sum to `input`, except on a report whose breakdown contradicted its own
+	// aggregate: `input` is then the larger figure the provider named, the
+	// buckets keep the parts it named, and the Attempt's `cost_flags` carries
+	// `cost_unpriced:unplaceable_usage`. A count the provider sent negative is
+	// published as zero, and the Attempt's `cost_flags` carries
+	// `cost_unpriced:no_usage`.
+	Usage *Usage `json:"usage,omitempty"`
+
+	// Validity What the structured-output guarantee decided for a Call. Present only
+	// when the Call carried an `output_schema`, a strict client tool or a
+	// client tool forced by naming it in `tool_choice`; the fix names, pointer
+	// templates and model repair count sit beside the modes.
+	Validity *Validity `json:"validity,omitempty"`
+}
+
+// StreamCallDetachedEventType defines model for StreamCallDetachedEvent.Type.
+type StreamCallDetachedEventType string
+
+// StreamCallEndEvent Payload of the final `call.end` SSE event on a terminal Call: the exact
+// `Call` body a sync `200` carries (`content`, `output`, `stop_reason`,
+// `usage`, `attempts`, `charge`; `error` when `failed`), with `type` set
+// to `call.end`. Carries no SSE `id:` line.
+type StreamCallEndEvent struct {
+	Ambiguous bool `json:"ambiguous"`
+
+	// Attempts One entry per dispatched Attempt. Empty until an Attempt has run.
+	Attempts []Attempt `json:"attempts"`
+
+	// Caller The Caller that sent the Call. Present on the list and the single read.
+	Caller *string `json:"caller,omitempty"`
+
+	// Charge Micro-USD charged so far.
+	Charge int `json:"charge"`
+
+	// Content A succeeded Call's answer, while the sealed response is inside the
+	// Replay window. A list, a Session read, a DELETE and a webhook
+	// payload never carry it.
+	Content *[]ResponseBlock `json:"content,omitempty"`
+
+	// CreatedAt When the Call was accepted. The list's ordering key.
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+
+	// Delivery How the Call was accepted: `sync`, `async`, or `stream`. OPEN: a
+	// client passes an unknown value through.
+	Delivery *CallDelivery `json:"delivery,omitempty"`
+
+	// Error A failed Call's embedded problem. Its `type` is the failure code
+	// the Call ended on, e.g. `identity_mismatch` when a supplied
+	// credential's verified identity
+	// lies outside the Caller's declared organisation identities, or
+	// `unsupported_by_worker` when a worker cannot run the stored
+	// request a later wave wrote. The `detail` is prose; for
+	// `unsupported_by_worker` it names the reason class
+	// (`unknown_member`, `delivery`, or `block_kind`), a set that is
+	// open: clients must tolerate new classes. The Call ends
+	// `ambiguous` instead when an earlier Attempt may have executed.
+	// For `identity_mismatch`, the detail names the
+	// credential fingerprint, never the foreign identity.
+	Error *Problem `json:"error,omitempty"`
+
+	// Flags What the Call degraded. `degraded_rung` marks a capability skip of
+	// the Rung that would have been dispatched first, a Rung that ran
+	// unstreamed for a `delivery: stream` Call, or a supplied
+	// credential's rejection that fell the Call over;
+	// `cost_over_reservation` marks an Attempt that charged more than its
+	// reservation; `cost_unpriced` marks an Attempt whose charge is an
+	// estimate (the Attempt's `cost_flags` name the reason);
+	// `cost_divergence` marks a charge Gearbox computed that differs from
+	// the provider's reported cost beyond tolerance; `context_promoted`
+	// marks a prompt the Caller's opt-in moved to a larger-context Rung;
+	// `identity_unverified` marks a Call dispatched on a supplied
+	// credential whose identity no source could establish.
+	// OPEN: values are added, never removed.
+	Flags []CallFlag `json:"flags"`
+
+	// Fragments The schema guarantee's content for one Call: the raw answers, what local
+	// repair changed, the text the classification dropped, the repair payloads
+	// the model was sent and the last raw answer on a failure. Sealed and
+	// returned only on a content path.
+	Fragments *Fragments         `json:"fragments,omitempty"`
+	Id        openapi_types.UUID `json:"id"`
+
+	// Output The validated JSON answer when the Call sent an `output_schema` or a
+	// forced client tool: the candidate after local repair, as the
+	// Caller's original schema accepts it. It is
+	// whatever JSON value that schema allows — an object, an array or a
+	// scalar — so it is deliberately unconstrained here. Content, so it
+	// appears only on a content path.
+	Output interface{} `json:"output,omitempty"`
+
+	// Principal The end-user identifier the Caller recorded. A grant read replaces
+	// it with an Instance-HMAC pseudonym.
+	Principal *string `json:"principal,omitempty"`
+
+	// Request The stored request in Gearbox's internal shape
+	// (`model_request.Messages[].Blocks[]`), returned only on the content
+	// path (`?content=true`). An `image` or `document` block keeps its
+	// accepted members: a `base64` source keeps the Caller's `Data` as
+	// accepted, while an `s3` source is shown as the reference member
+	// `source` (`{"type":"s3","media_type":"...","uri":"...","version_id":"...","sha256":"..."}`,
+	// only the non-empty fields) and never the fetched bytes. Unknown or
+	// wrong-typed members are dropped; a block carrying one becomes a
+	// placeholder object with `Kind` (the original kind string, or
+	// `unknown`), `Placeholder: true`, and the string members `MediaType`,
+	// `SHA256`, `S3URI` and `S3VersionID` when the stored block carried
+	// them; a placeholder never carries inline data. It never appears on a
+	// metadata read. Absent when `request_unavailable` is true.
+	Request interface{} `json:"request,omitempty"`
+
+	// RequestUnavailable The Call's stored request was present but could not be parsed or
+	// had no locatable model_request, so it is withheld: the metadata is
+	// answered without `request`. Content reads only.
+	RequestUnavailable *bool    `json:"request_unavailable,omitempty"`
+	Resolved           Resolved `json:"resolved"`
+
+	// ResultExpired The Call succeeded but its sealed response outlived the Replay
+	// window: the metadata is answered and the result never comes back.
+	ResultExpired *bool `json:"result_expired,omitempty"`
+
+	// Session The Session the Call belongs to, when it named one.
+	Session *string `json:"session,omitempty"`
+
+	// State One of `accepted`, `running`, `waiting`, `succeeded`, `failed`,
+	// `cancelled`. OPEN: a client passes an unknown value through.
+	State CallState `json:"state"`
+
+	// StopReason Why generation stopped: `end_turn`, `tool_use`, `max_tokens`,
+	// `context_window_exceeded` (the input left no room for the answer, so
+	// it is truncated without the larger-budget retry), `stop_sequence`,
+	// `content_filter`, `other`. OPEN. Only present on a content path: the
+	// operator metadata read (`GET /v1/operator/calls/{id}` without
+	// `?content=true`) never carries it.
+	StopReason *CallStopReason `json:"stop_reason,omitempty"`
+
+	// Tags The tags the Caller attached. A grant read replaces the values of
+	// the keys the Caller marked personal with Instance-HMAC pseudonyms.
+	Tags *map[string]string     `json:"tags,omitempty"`
+	Type StreamCallEndEventType `json:"type"`
+
+	// Usage One Attempt's token accounting. The four input buckets are disjoint and
+	// sum to `input`, except on a report whose breakdown contradicted its own
+	// aggregate: `input` is then the larger figure the provider named, the
+	// buckets keep the parts it named, and the Attempt's `cost_flags` carries
+	// `cost_unpriced:unplaceable_usage`. A count the provider sent negative is
+	// published as zero, and the Attempt's `cost_flags` carries
+	// `cost_unpriced:no_usage`.
+	Usage *Usage `json:"usage,omitempty"`
+
+	// Validity What the structured-output guarantee decided for a Call. Present only
+	// when the Call carried an `output_schema`, a strict client tool or a
+	// client tool forced by naming it in `tool_choice`; the fix names, pointer
+	// templates and model repair count sit beside the modes.
+	Validity *Validity `json:"validity,omitempty"`
+}
+
+// StreamCallEndEventType defines model for StreamCallEndEvent.Type.
+type StreamCallEndEventType string
+
+// StreamCallStartEvent Payload of the initial `call.start` SSE event, always emitted first on a
+// stream or re-attach. Carries the `id` a client needs for `DELETE` or
+// re-attach. Carries SSE `id: 0.0` only on an attach without a cursor.
+type StreamCallStartEvent struct {
+	// Flags The Call's degradation and billing flags as of stream start. OPEN.
+	Flags    []CallFlag         `json:"flags"`
+	Id       openapi_types.UUID `json:"id"`
+	Resolved Resolved           `json:"resolved"`
+
+	// State The Call's state when the stream opened. OPEN: a client passes an
+	// unknown value through.
+	State CallState                `json:"state"`
+	Type  StreamCallStartEventType `json:"type"`
+}
+
+// StreamCallStartEventType defines model for StreamCallStartEvent.Type.
+type StreamCallStartEventType string
+
+// StreamCallStateEvent Payload of the `call.state` SSE event, emitted on every non-terminal
+// state transition after `call.start` (for example, when parked on a
+// Retry-After between Attempts) and immediately after `call.start` on an
+// attach when the Call is not `running`. Carries no SSE `id:` line.
+type StreamCallStateEvent struct {
+	// NotBefore Present when `state` is `waiting`: earliest time the next Attempt
+	// may run.
+	NotBefore *time.Time `json:"not_before,omitempty"`
+
+	// State The Call's new state. OPEN: a client passes an unknown value
+	// through.
+	State CallState                `json:"state"`
+	Type  StreamCallStateEventType `json:"type"`
+}
+
+// StreamCallStateEventType defines model for StreamCallStateEvent.Type.
+type StreamCallStateEventType string
+
+// StreamEvent One Server-Sent Events payload carried in a `text/event-stream` response
+// from `POST /v1/calls` or `GET /v1/calls/{id}/events`. By convention this
+// schema describes each SSE frame's JSON `data:` object: every SSE
+// `event:` name is repeated as `type` inside the JSON payload, and
+// `: ping` comment lines carry keepalives.
+//
+// Event `id:` lines mark resume points only: `0.0` on a cursorless
+// `call.start`, `<n>.0` on `attempt.start`, and `<n>.<seq>` on block
+// events. `reset`, `gap`, `call.state`, `call.end`, `call.detached`, and
+// pings carry no `id:` line.
+//
+// The event vocabulary is OPEN: unknown event types match the fallback
+// branch and clients ignore event types and comment lines they do not
+// recognise. Streamed blocks stay provisional until `call.end`.
+type StreamEvent struct {
+	union json.RawMessage
+}
+
+// StreamEventUnknown Forward-compatible fallback for future event types added to the open
+// stream vocabulary.
+type StreamEventUnknown struct {
+	Type                 string                 `json:"type"`
+	AdditionalProperties map[string]interface{} `json:"-"`
+}
+
+// StreamGapEvent Payload of the `gap` SSE event, emitted when events the reader should
+// have received are missing. The client discards provisional state for the
+// named Attempt and displays nothing more for it until the next `reset` or
+// `call.end`. Carries no SSE `id:` line.
+type StreamGapEvent struct {
+	// Attempt The Attempt whose provisional stream has a gap (0 if before Attempt 1).
+	Attempt int `json:"attempt"`
+
+	// Reason Why events are missing: `expired`, `unknown_id`, or
+	// `relay_stopped`. OPEN.
+	Reason StreamGapEventReason `json:"reason"`
+	Type   StreamGapEventType   `json:"type"`
+}
+
+// StreamGapEventType defines model for StreamGapEvent.Type.
+type StreamGapEventType string
+
+// StreamGapEventReason Why events are missing: `expired`, `unknown_id`, or
+// `relay_stopped`. OPEN.
+type StreamGapEventReason string
+
+// StreamResetEvent Payload of the `reset` SSE event, emitted just before a later Attempt's
+// `attempt.start` when the reader has received blocks since the previous
+// `reset` (or resumed from a cursor inside a superseded Attempt). Tells
+// the client to discard every provisional block shown so far. Carries no
+// SSE `id:` line.
+type StreamResetEvent struct {
+	// Attempt 1-based Attempt number that supersedes the previous output.
+	Attempt int `json:"attempt"`
+
+	// Purpose `initial`, `repair`, `re_ask`, `downgrade`, `truncation`. OPEN.
+	Purpose AttemptPurpose `json:"purpose"`
+
+	// Rung 0-based Rung position of the superseding Attempt.
+	Rung int                  `json:"rung"`
+	Type StreamResetEventType `json:"type"`
+}
+
+// StreamResetEventType defines model for StreamResetEvent.Type.
+type StreamResetEventType string
+
 // Tool defines model for Tool.
 type Tool struct {
 	// Cache A cache breakpoint on a block. An empty object is the provider's default lifetime.
@@ -2003,6 +2739,17 @@ type PutCallCredentialParams struct {
 	// replaces. The Call replacement must again cover every Rung the Call's
 	// frozen Chain holds.
 	GearboxCredentials CredentialsRequired `json:"Gearbox-Credentials"`
+}
+
+// StreamCallEventsParams defines parameters for StreamCallEvents.
+type StreamCallEventsParams struct {
+	// After Event id cursor to resume after (`0.0`, `<attempt>.0`, or
+	// `<attempt>.<seq>`). Overrides `Last-Event-ID` when both are sent.
+	After *string `form:"after,omitempty" json:"after,omitempty"`
+
+	// LastEventID Standard SSE resume cursor (`0.0`, `<attempt>.0`, or
+	// `<attempt>.<seq>`).
+	LastEventID *string `json:"Last-Event-ID,omitempty"`
 }
 
 // PutCallerCredentialParams defines parameters for PutCallerCredential.
@@ -2402,6 +3149,72 @@ func (a Problem) MarshalJSON() ([]byte, error) {
 	return json.Marshal(object)
 }
 
+// Getter for additional properties for StreamEventUnknown. Returns the specified
+// element and whether it was found
+func (a StreamEventUnknown) Get(fieldName string) (value interface{}, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for StreamEventUnknown
+func (a *StreamEventUnknown) Set(fieldName string, value interface{}) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]interface{})
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for StreamEventUnknown to handle AdditionalProperties
+func (a *StreamEventUnknown) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := json.Unmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["type"]; found {
+		err = json.Unmarshal(raw, &a.Type)
+		if err != nil {
+			return fmt.Errorf("error reading 'type': %w", err)
+		}
+		delete(object, "type")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]interface{})
+		for fieldName, fieldBuf := range object {
+			var fieldVal interface{}
+			err := json.Unmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for StreamEventUnknown to handle AdditionalProperties
+func (a StreamEventUnknown) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	object["type"], err = json.Marshal(a.Type)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'type': %w", err)
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = json.Marshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return json.Marshal(object)
+}
+
 // AsCallRequestThinkingBudgetTokens returns the union data inside the CallRequest_Thinking as a CallRequestThinkingBudgetTokens
 func (t CallRequest_Thinking) AsCallRequestThinkingBudgetTokens() (CallRequestThinkingBudgetTokens, error) {
 	var body CallRequestThinkingBudgetTokens
@@ -2610,6 +3423,302 @@ func (t ModelRef) MarshalJSON() ([]byte, error) {
 }
 
 func (t *ModelRef) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsStreamCallStartEvent returns the union data inside the StreamEvent as a StreamCallStartEvent
+func (t StreamEvent) AsStreamCallStartEvent() (StreamCallStartEvent, error) {
+	var body StreamCallStartEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamCallStartEvent overwrites any union data inside the StreamEvent as the provided StreamCallStartEvent
+func (t *StreamEvent) FromStreamCallStartEvent(v StreamCallStartEvent) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamCallStartEvent performs a merge with any union data inside the StreamEvent, using the provided StreamCallStartEvent
+func (t *StreamEvent) MergeStreamCallStartEvent(v StreamCallStartEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStreamCallStateEvent returns the union data inside the StreamEvent as a StreamCallStateEvent
+func (t StreamEvent) AsStreamCallStateEvent() (StreamCallStateEvent, error) {
+	var body StreamCallStateEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamCallStateEvent overwrites any union data inside the StreamEvent as the provided StreamCallStateEvent
+func (t *StreamEvent) FromStreamCallStateEvent(v StreamCallStateEvent) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamCallStateEvent performs a merge with any union data inside the StreamEvent, using the provided StreamCallStateEvent
+func (t *StreamEvent) MergeStreamCallStateEvent(v StreamCallStateEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStreamAttemptStartEvent returns the union data inside the StreamEvent as a StreamAttemptStartEvent
+func (t StreamEvent) AsStreamAttemptStartEvent() (StreamAttemptStartEvent, error) {
+	var body StreamAttemptStartEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamAttemptStartEvent overwrites any union data inside the StreamEvent as the provided StreamAttemptStartEvent
+func (t *StreamEvent) FromStreamAttemptStartEvent(v StreamAttemptStartEvent) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamAttemptStartEvent performs a merge with any union data inside the StreamEvent, using the provided StreamAttemptStartEvent
+func (t *StreamEvent) MergeStreamAttemptStartEvent(v StreamAttemptStartEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStreamResetEvent returns the union data inside the StreamEvent as a StreamResetEvent
+func (t StreamEvent) AsStreamResetEvent() (StreamResetEvent, error) {
+	var body StreamResetEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamResetEvent overwrites any union data inside the StreamEvent as the provided StreamResetEvent
+func (t *StreamEvent) FromStreamResetEvent(v StreamResetEvent) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamResetEvent performs a merge with any union data inside the StreamEvent, using the provided StreamResetEvent
+func (t *StreamEvent) MergeStreamResetEvent(v StreamResetEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStreamGapEvent returns the union data inside the StreamEvent as a StreamGapEvent
+func (t StreamEvent) AsStreamGapEvent() (StreamGapEvent, error) {
+	var body StreamGapEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamGapEvent overwrites any union data inside the StreamEvent as the provided StreamGapEvent
+func (t *StreamEvent) FromStreamGapEvent(v StreamGapEvent) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamGapEvent performs a merge with any union data inside the StreamEvent, using the provided StreamGapEvent
+func (t *StreamEvent) MergeStreamGapEvent(v StreamGapEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStreamBlockStartEvent returns the union data inside the StreamEvent as a StreamBlockStartEvent
+func (t StreamEvent) AsStreamBlockStartEvent() (StreamBlockStartEvent, error) {
+	var body StreamBlockStartEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamBlockStartEvent overwrites any union data inside the StreamEvent as the provided StreamBlockStartEvent
+func (t *StreamEvent) FromStreamBlockStartEvent(v StreamBlockStartEvent) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamBlockStartEvent performs a merge with any union data inside the StreamEvent, using the provided StreamBlockStartEvent
+func (t *StreamEvent) MergeStreamBlockStartEvent(v StreamBlockStartEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStreamBlockDeltaEvent returns the union data inside the StreamEvent as a StreamBlockDeltaEvent
+func (t StreamEvent) AsStreamBlockDeltaEvent() (StreamBlockDeltaEvent, error) {
+	var body StreamBlockDeltaEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamBlockDeltaEvent overwrites any union data inside the StreamEvent as the provided StreamBlockDeltaEvent
+func (t *StreamEvent) FromStreamBlockDeltaEvent(v StreamBlockDeltaEvent) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamBlockDeltaEvent performs a merge with any union data inside the StreamEvent, using the provided StreamBlockDeltaEvent
+func (t *StreamEvent) MergeStreamBlockDeltaEvent(v StreamBlockDeltaEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStreamBlockStopEvent returns the union data inside the StreamEvent as a StreamBlockStopEvent
+func (t StreamEvent) AsStreamBlockStopEvent() (StreamBlockStopEvent, error) {
+	var body StreamBlockStopEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamBlockStopEvent overwrites any union data inside the StreamEvent as the provided StreamBlockStopEvent
+func (t *StreamEvent) FromStreamBlockStopEvent(v StreamBlockStopEvent) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamBlockStopEvent performs a merge with any union data inside the StreamEvent, using the provided StreamBlockStopEvent
+func (t *StreamEvent) MergeStreamBlockStopEvent(v StreamBlockStopEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStreamCallEndEvent returns the union data inside the StreamEvent as a StreamCallEndEvent
+func (t StreamEvent) AsStreamCallEndEvent() (StreamCallEndEvent, error) {
+	var body StreamCallEndEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamCallEndEvent overwrites any union data inside the StreamEvent as the provided StreamCallEndEvent
+func (t *StreamEvent) FromStreamCallEndEvent(v StreamCallEndEvent) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamCallEndEvent performs a merge with any union data inside the StreamEvent, using the provided StreamCallEndEvent
+func (t *StreamEvent) MergeStreamCallEndEvent(v StreamCallEndEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStreamCallDetachedEvent returns the union data inside the StreamEvent as a StreamCallDetachedEvent
+func (t StreamEvent) AsStreamCallDetachedEvent() (StreamCallDetachedEvent, error) {
+	var body StreamCallDetachedEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamCallDetachedEvent overwrites any union data inside the StreamEvent as the provided StreamCallDetachedEvent
+func (t *StreamEvent) FromStreamCallDetachedEvent(v StreamCallDetachedEvent) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamCallDetachedEvent performs a merge with any union data inside the StreamEvent, using the provided StreamCallDetachedEvent
+func (t *StreamEvent) MergeStreamCallDetachedEvent(v StreamCallDetachedEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsStreamEventUnknown returns the union data inside the StreamEvent as a StreamEventUnknown
+func (t StreamEvent) AsStreamEventUnknown() (StreamEventUnknown, error) {
+	var body StreamEventUnknown
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromStreamEventUnknown overwrites any union data inside the StreamEvent as the provided StreamEventUnknown
+func (t *StreamEvent) FromStreamEventUnknown(v StreamEventUnknown) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeStreamEventUnknown performs a merge with any union data inside the StreamEvent, using the provided StreamEventUnknown
+func (t *StreamEvent) MergeStreamEventUnknown(v StreamEventUnknown) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t StreamEvent) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *StreamEvent) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }

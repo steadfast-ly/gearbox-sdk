@@ -174,19 +174,37 @@ paths:
         current state: the sending identity gets the result while the sealed
         result is inside the Replay window, and the metadata with
         `result_expired` once the window has passed; every other identity of the
-        Caller gets metadata only, never `result_expired`. A terminal Call
-        answers `200`; a running sync Call enters the wait, answering `200` if it
+        Caller gets metadata only, never `result_expired`. A terminal `sync` or
+        `async` Call answers `200` `application/json`; a terminal `stream` Call
+        answers `200` `text/event-stream` emitting `call.start` followed by
+        `call.end`. A running `sync` Call enters the wait, answering `200` if it
         finishes inside the wait and `202` if the wait runs out; a running
-        `async` Call answers `202` at once. A key reused with a different body
-        is `409 idempotency_conflict`.
+        `async` Call answers `202` at once; a running `stream` Call re-attaches
+        on `200` `text/event-stream` starting from the current Attempt's first
+        event (for the sending identity; another identity of the Caller gets
+        metadata only). A replay that re-attaches to an existing streamed Call is
+        subject to the per-API-replica attach cap: at most 4 concurrent attaches
+        per (identity, Call) and 64 per identity, never counting the initial
+        stream; beyond it the replay answers `429 rate_limited` with
+        `Retry-After: 1`, and a slot is released when the session ends. A key
+        reused with a different body is `409 idempotency_conflict`.
 
         A `sync` Call waits up to `wait_seconds` for a terminal state: inside
         the wait it answers `200` with that state, and a wait that runs out
         answers `202` with the metadata while the Call keeps running. `async`
-        answers `202` at once. A sync Call that waits after the
-        Call was committed answers `503 unavailable` when the wait fails: the
+        answers `202` at once. A `stream` Call answers `200` with
+        `text/event-stream` (`Cache-Control: no-cache`, `X-Accel-Buffering: no`)
+        and relays provisional events (`call.start`, `call.state`,
+        `attempt.start`, `reset`, `gap`, `block.start`, `block.delta`,
+        `block.stop`, and `: ping` comments) until `call.end` (the authoritative
+        terminal `Call`, carrying `error` when `failed`) or `call.detached`
+        (when the stream window expires or the server drains before the Call
+        finishes). Disconnecting detaches without cancelling (only `DELETE`
+        cancels), and accept-time refusals before the Call row commits return
+        the standard `application/problem+json` error status. A `sync` wait or
+        `stream` that fails before its first read answers `503 unavailable`: the
         problem's `call_id` and its `Location` name the accepted Call, so the
-        Caller polls or cancels it like any other.
+        Caller polls, re-attaches, or cancels it like any other.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -208,18 +226,22 @@ paths:
       responses:
         '200':
           description: |
-            A sync Call reached a terminal state inside its wait. `failed` is a
-            `200` here too: the Call completed and its `error` says how it
-            ended.
+            A `sync` Call reached a terminal state inside its wait (`failed` is
+            a `200` here too: the Call completed and its `error` says how it
+            ended), a terminal `sync` or `async` Call was replayed
+            (`application/json`), or a `stream` Call opened or re-attached its
+            Server-Sent Events stream (`text/event-stream`).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Call'
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/StreamEvent'
         '202':
           description: |
-            The Call was accepted, or replayed and still running. A sync wait
-            that ran out answers `202` with the metadata and the Call keeps
-            running.
+            The Call was accepted (`async`), replayed while still running
+            (`async`), or a `sync` wait ran out while the Call keeps running.
           content:
             application/json:
               schema:
@@ -242,6 +264,90 @@ paths:
           $ref: '#/components/responses/Unavailable'
         '500':
           $ref: '#/components/responses/Internal'
+  /v1/calls/{id}/events:
+    parameters:
+      - $ref: '#/components/parameters/CallId'
+    get:
+      operationId: streamCallEvents
+      summary: Attach to or resume a Call's SSE event stream.
+      description: |
+        Attaches to a Call's Server-Sent Events stream by Call id, optionally
+        resuming after a cursor supplied in `Last-Event-ID` or the `after` query
+        parameter (when both are sent, `after` takes precedence).
+
+        Every attach emits events in this order: `call.start`, `call.state` when
+        the Call is not `running`, `reset` when the cursor lies in a superseded
+        Attempt, `gap` when events the reader should receive are missing, and
+        then numbered events strictly after the effective cursor. Without a
+        cursor, the stream starts at the current Attempt's first event.
+
+        Only the Call's sending identity receives live content events; another
+        identity of the same Caller receives metadata only. Another Caller's
+        Call is `404 not_found`, indistinguishable from one that does not exist.
+
+        A terminal Call answers `call.start` followed by `call.end` (past the
+        Replay window, the sending identity receives the metadata with
+        `result_expired`). A Call not created with `delivery: stream` answers
+        `400 request_invalid` while it is still running, and `call.start`
+        followed by `call.end` once terminal.
+
+        Each attach is counted per API replica against a cap of 4 concurrent
+        attaches per (identity, Call) and 64 per identity; beyond either cap the
+        attach answers `429 rate_limited` with `Retry-After: 1`, and a slot is
+        released when its session ends (completion, client drop, detach or
+        error).
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: |
+            Event id cursor to resume after (`0.0`, `<attempt>.0`, or
+            `<attempt>.<seq>`). Overrides `Last-Event-ID` when both are sent.
+          schema:
+            type: string
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: |
+            Standard SSE resume cursor (`0.0`, `<attempt>.0`, or
+            `<attempt>.<seq>`).
+          schema:
+            type: string
+      responses:
+        '200':
+          description: |
+            Server-Sent Events stream for the Call. Each SSE event frame repeats
+            its `event:` name as the `type` field of its JSON `data:` payload,
+            and `: ping` comments carry keepalives.
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/StreamEvent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          description: |
+            The identity or the (identity, Call) pair has reached the concurrent
+            attach cap for this API replica. Retry after the hint.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+          x-problem-types:
+            - rate_limited
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /v1/calls/{id}/credentials:
     parameters:
       - $ref: '#/components/parameters/CallId'
@@ -1365,9 +1471,12 @@ components:
     TooManyRequests:
       description: |
         The bulk Caller already has its queue depth in non-terminal Calls
-        (`queue_full`), or a day cap leaves no room for the first Attempt's
+        (`queue_full`), a day cap leaves no room for the first Attempt's
         worst-case reservation (`budget_exceeded`, with Retry-After at the next
-        UTC midnight). The Retry-After hint is a backoff, not a promise.
+        UTC midnight), or a `stream` replay re-attaches to an existing streamed
+        Call past the per-API-replica attach cap (`rate_limited`, 4 concurrent
+        attaches per identity and Call and 64 per identity, with Retry-After 1
+        second). The Retry-After hint is a backoff, not a promise.
       headers:
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
@@ -1378,15 +1487,18 @@ components:
       x-problem-types:
         - queue_full
         - budget_exceeded
+        - rate_limited
     Unavailable:
       description: |
         Gearbox could not decide, so the same request may succeed shortly. The
         Retry-After hint is a backoff, not a promise. On `POST /v1/calls` a
-        failed wait carries the accepted Call's `call_id` and its `Location`.
+        failed wait or stream start carries the accepted Call's `call_id` and
+        its `Location`.
       headers:
         Location:
           description: |
-            Where to poll the accepted Call. Present only on a failed sync wait.
+            Where to poll or re-attach to the accepted Call. Present only on a
+            failed sync wait or stream start.
           schema:
             type: string
             format: uri-reference
@@ -1516,15 +1628,23 @@ components:
                   enum: [low, medium, high]
         delivery:
           type: string
-          enum: [sync, async]
+          enum: [sync, async, stream]
           default: sync
+          description: |
+            `sync` waits up to `wait_seconds` for a terminal JSON `Call`;
+            `async` returns `202` at once; `stream` opens a `200
+            text/event-stream` response (Rungs whose Deployment does not declare
+            `streaming` run unstreamed and relay their blocks whole marked
+            `degraded_rung`, honouring `on_degraded: fail`).
         wait_seconds:
           type: integer
           minimum: 0
           description: |
-            How long a sync Call waits, capped by the Instance's maximum wait
-            (25 s by default). Omitted means the cap: the wait is as long as the
-            Instance allows.
+            For `sync`, how long the Call waits, capped by the Instance's
+            maximum wait (25 s by default); omitted means the cap. For `stream`,
+            the stream window in seconds, capped by the Instance's maximum
+            stream window (15 min by default); omitted means the cap, and `0`
+            emits `call.start` then `call.detached` at once.
         deadline_seconds:
           type: integer
           minimum: 1
@@ -1763,6 +1883,12 @@ components:
             One of `accepted`, `running`, `waiting`, `succeeded`, `failed`,
             `cancelled`. OPEN: a client passes an unknown value through.
           x-open-enum: [accepted, running, waiting, succeeded, failed, cancelled]
+        delivery:
+          type: string
+          description: |
+            How the Call was accepted: `sync`, `async`, or `stream`. OPEN: a
+            client passes an unknown value through.
+          x-open-enum: [sync, async, stream]
         charge:
           type: integer
           minimum: 0
@@ -1773,7 +1899,8 @@ components:
           type: array
           description: |
             What the Call degraded. `degraded_rung` marks a capability skip of
-            the Rung that would have been dispatched first, or a supplied
+            the Rung that would have been dispatched first, a Rung that ran
+            unstreamed for a `delivery: stream` Call, or a supplied
             credential's rejection that fell the Call over;
             `cost_over_reservation` marks an Attempt that charged more than its
             reservation; `cost_unpriced` marks an Attempt whose charge is an
@@ -2338,6 +2465,288 @@ components:
           type: string
         data:
           type: string
+    StreamEvent:
+      description: |
+        One Server-Sent Events payload carried in a `text/event-stream` response
+        from `POST /v1/calls` or `GET /v1/calls/{id}/events`. By convention this
+        schema describes each SSE frame's JSON `data:` object: every SSE
+        `event:` name is repeated as `type` inside the JSON payload, and
+        `: ping` comment lines carry keepalives.
+
+        Event `id:` lines mark resume points only: `0.0` on a cursorless
+        `call.start`, `<n>.0` on `attempt.start`, and `<n>.<seq>` on block
+        events. `reset`, `gap`, `call.state`, `call.end`, `call.detached`, and
+        pings carry no `id:` line.
+
+        The event vocabulary is OPEN: unknown event types match the fallback
+        branch and clients ignore event types and comment lines they do not
+        recognise. Streamed blocks stay provisional until `call.end`.
+      oneOf:
+        - $ref: '#/components/schemas/StreamCallStartEvent'
+        - $ref: '#/components/schemas/StreamCallStateEvent'
+        - $ref: '#/components/schemas/StreamAttemptStartEvent'
+        - $ref: '#/components/schemas/StreamResetEvent'
+        - $ref: '#/components/schemas/StreamGapEvent'
+        - $ref: '#/components/schemas/StreamBlockStartEvent'
+        - $ref: '#/components/schemas/StreamBlockDeltaEvent'
+        - $ref: '#/components/schemas/StreamBlockStopEvent'
+        - $ref: '#/components/schemas/StreamCallEndEvent'
+        - $ref: '#/components/schemas/StreamCallDetachedEvent'
+        - type: object
+          description: |
+            Forward-compatible fallback for future event types added to the open
+            stream vocabulary.
+          required: [type]
+          properties:
+            type:
+              type: string
+              not:
+                enum:
+                  - call.start
+                  - call.state
+                  - attempt.start
+                  - reset
+                  - gap
+                  - block.start
+                  - block.delta
+                  - block.stop
+                  - call.end
+                  - call.detached
+          additionalProperties: true
+    StreamCallStartEvent:
+      type: object
+      description: |
+        Payload of the initial `call.start` SSE event, always emitted first on a
+        stream or re-attach. Carries the `id` a client needs for `DELETE` or
+        re-attach. Carries SSE `id: 0.0` only on an attach without a cursor.
+      required: [type, id, state, resolved, flags]
+      properties:
+        type:
+          type: string
+          enum: [call.start]
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          description: |
+            The Call's state when the stream opened. OPEN: a client passes an
+            unknown value through.
+          x-open-enum: [accepted, running, waiting, succeeded, failed, cancelled]
+        resolved:
+          $ref: '#/components/schemas/Resolved'
+        flags:
+          type: array
+          description: The Call's degradation and billing flags as of stream start. OPEN.
+          items:
+            type: string
+            x-open-enum: [degraded_rung, cost_over_reservation, cost_unpriced, cost_divergence, context_promoted, identity_unverified]
+    StreamCallStateEvent:
+      type: object
+      description: |
+        Payload of the `call.state` SSE event, emitted on every non-terminal
+        state transition after `call.start` (for example, when parked on a
+        Retry-After between Attempts) and immediately after `call.start` on an
+        attach when the Call is not `running`. Carries no SSE `id:` line.
+      required: [type, state]
+      properties:
+        type:
+          type: string
+          enum: [call.state]
+        state:
+          type: string
+          description: |
+            The Call's new state. OPEN: a client passes an unknown value
+            through.
+          x-open-enum: [accepted, running, waiting, succeeded, failed, cancelled]
+        not_before:
+          type: string
+          format: date-time
+          description: |
+            Present when `state` is `waiting`: earliest time the next Attempt
+            may run.
+    StreamAttemptStartEvent:
+      type: object
+      description: |
+        Payload of the `attempt.start` SSE event, emitted when an Attempt is
+        dispatched (including on retries, repairs, and Rung fallovers). Carries
+        SSE `id: <number>.0`.
+      required: [type, number, purpose, rung, deployment]
+      properties:
+        type:
+          type: string
+          enum: [attempt.start]
+        number:
+          type: integer
+          minimum: 1
+          description: 1-based Attempt number within the Call.
+        purpose:
+          type: string
+          description: |
+            `initial`, `repair`, `re_ask`, `downgrade`, `truncation`. OPEN.
+          x-open-enum: [initial, repair, re_ask, downgrade, truncation]
+        rung:
+          type: integer
+          minimum: 0
+          description: 0-based Rung position in the Call's resolved Chain.
+        deployment:
+          type: string
+          description: The Deployment id this Attempt targets.
+    StreamResetEvent:
+      type: object
+      description: |
+        Payload of the `reset` SSE event, emitted just before a later Attempt's
+        `attempt.start` when the reader has received blocks since the previous
+        `reset` (or resumed from a cursor inside a superseded Attempt). Tells
+        the client to discard every provisional block shown so far. Carries no
+        SSE `id:` line.
+      required: [type, attempt, purpose, rung]
+      properties:
+        type:
+          type: string
+          enum: [reset]
+        attempt:
+          type: integer
+          minimum: 1
+          description: 1-based Attempt number that supersedes the previous output.
+        purpose:
+          type: string
+          description: |
+            `initial`, `repair`, `re_ask`, `downgrade`, `truncation`. OPEN.
+          x-open-enum: [initial, repair, re_ask, downgrade, truncation]
+        rung:
+          type: integer
+          minimum: 0
+          description: 0-based Rung position of the superseding Attempt.
+    StreamGapEvent:
+      type: object
+      description: |
+        Payload of the `gap` SSE event, emitted when events the reader should
+        have received are missing. The client discards provisional state for the
+        named Attempt and displays nothing more for it until the next `reset` or
+        `call.end`. Carries no SSE `id:` line.
+      required: [type, reason, attempt]
+      properties:
+        type:
+          type: string
+          enum: [gap]
+        reason:
+          type: string
+          description: |
+            Why events are missing: `expired`, `unknown_id`, or
+            `relay_stopped`. OPEN.
+          x-open-enum: [expired, unknown_id, relay_stopped]
+        attempt:
+          type: integer
+          minimum: 0
+          description: The Attempt whose provisional stream has a gap (0 if before Attempt 1).
+    StreamBlockStartEvent:
+      type: object
+      description: |
+        Payload of the `block.start` SSE event, opening a provisional content
+        block within the current Attempt. Carries SSE `id: <attempt>.<seq>`.
+      required: [type, index, block]
+      properties:
+        type:
+          type: string
+          enum: [block.start]
+        index:
+          type: integer
+          minimum: 0
+          description: 0-based content block index within the Attempt.
+        block:
+          type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              description: |
+                `text`, `tool_use`, `thinking`, `redacted_thinking`. OPEN.
+                Reasoning blocks are reserved and not emitted on streams.
+              x-open-enum: [text, tool_use, thinking, redacted_thinking]
+            id:
+              type: string
+              description: Tool call id for `tool_use` blocks.
+            name:
+              type: string
+              description: Tool name for `tool_use` blocks.
+    StreamBlockDeltaEvent:
+      type: object
+      description: |
+        Payload of the `block.delta` SSE event, carrying an incremental
+        provisional fragment for an open content block. Carries SSE
+        `id: <attempt>.<seq>`.
+      required: [type, index, delta]
+      properties:
+        type:
+          type: string
+          enum: [block.delta]
+        index:
+          type: integer
+          minimum: 0
+        delta:
+          type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              description: |
+                `text`, `input_json`, `thinking`, `signature`. OPEN. `thinking`
+                and `signature` are reserved and not emitted on streams.
+              x-open-enum: [text, input_json, thinking, signature]
+            text:
+              type: string
+              description: Incremental text for `text` deltas.
+            partial_json:
+              type: string
+              description: Incremental JSON fragment for `input_json` deltas.
+            thinking:
+              type: string
+              description: Reserved incremental reasoning text for `thinking` deltas.
+            signature:
+              type: string
+              description: Reserved incremental reasoning signature for `signature` deltas.
+    StreamBlockStopEvent:
+      type: object
+      description: |
+        Payload of the `block.stop` SSE event, closing a provisional content
+        block within the current Attempt. Carries SSE `id: <attempt>.<seq>`.
+      required: [type, index]
+      properties:
+        type:
+          type: string
+          enum: [block.stop]
+        index:
+          type: integer
+          minimum: 0
+    StreamCallEndEvent:
+      description: |
+        Payload of the final `call.end` SSE event on a terminal Call: the exact
+        `Call` body a sync `200` carries (`content`, `output`, `stop_reason`,
+        `usage`, `attempts`, `charge`; `error` when `failed`), with `type` set
+        to `call.end`. Carries no SSE `id:` line.
+      allOf:
+        - $ref: '#/components/schemas/Call'
+        - type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              enum: [call.end]
+    StreamCallDetachedEvent:
+      description: |
+        Payload of the final `call.detached` SSE event when the stream ends
+        before the Call reaches a terminal state (stream window elapsed, replica
+        draining, or slow reader detached): the Call's metadata as it stands,
+        with `type` set to `call.detached`. Carries no SSE `id:` line.
+      allOf:
+        - $ref: '#/components/schemas/Call'
+        - type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              enum: [call.detached]
     Session:
       type: object
       description: A Session's per-state counts and charge.
