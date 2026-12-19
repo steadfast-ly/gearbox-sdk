@@ -5,9 +5,10 @@ same HTTP flow against the contract. The
 [OpenAPI document](../reference/spec.md) is the contract to generate a client
 from.
 
-There is no streaming response and no OpenAI- or Anthropic-compatible
-endpoint. Every Call is one JSON request accepted at `POST /v1/calls` and
-followed by `GET /v1/calls/{id}` or a webhook.
+Every Call is one JSON request accepted at `POST /v1/calls` and followed by
+`GET /v1/calls/{id}` or a webhook; `delivery: "stream"` answers
+`text/event-stream` on the same POST. There is no OpenAI- or
+Anthropic-compatible endpoint. See [Streaming Calls](../concepts/streaming.md).
 
 ## The raw flow
 
@@ -20,15 +21,23 @@ followed by `GET /v1/calls/{id}` or a webhook.
    Call answers `200`, including a `failed` Call. A wait that runs out answers
    `202` and the Call keeps running.
 4. `delivery: "async"` answers `202` as soon as the Call is accepted.
-5. Poll `GET /v1/calls/{id}` until `state` is `succeeded`, `failed`, or
+5. `delivery: "stream"` answers `200 text/event-stream` and relays
+   `call.start`, Attempt and block events, `reset`, `gap`, and `call.end` (or
+   `call.detached` when the stream window ends first). Send
+   `Accept: text/event-stream`; parse SSE and skip `: ping` comments. A
+   disconnect only detaches: the Call keeps running and you can re-attach with
+   `GET /v1/calls/{id}/events` and `Last-Event-ID` (or `?after=`), or replay
+   the POST with the same key. `DELETE /v1/calls/{id}` is the cancel. See
+   [Streaming Calls](../concepts/streaming.md).
+6. Poll `GET /v1/calls/{id}` until `state` is `succeeded`, `failed`, or
    `cancelled`. Reuse the same `Idempotency-Key` when you resend
    `POST /v1/calls`. Retry transport errors and retryable `429`/`5xx` with
    backoff, honouring `Retry-After` — except a failed synchronous wait (`503`
    carrying `call_id`/`Location`: poll or cancel that Call, never resend) and
    `429 budget_exceeded` (wait for the cap to reset). Do not repeat any other
    `4xx`. See [Idempotency and replay](../concepts/idempotency.md) and
-   [Sync and async](../concepts/delivery.md).
-6. Read a `succeeded` Call's answer from `content` (text blocks), `output` (a
+   [Sync, async and stream](../concepts/delivery.md).
+7. Read a `succeeded` Call's answer from `content` (text blocks), `output` (a
    schema Call), and its cost from `charge` in micro-USD. A `failed` Call
    carries `error`, an embedded problem whose `type` is a problem URI whose
    last path segment is the failure code.
@@ -184,6 +193,53 @@ curl -sS "$GBX_URL/v1/calls" \
   }'
 ```
 
+### Stream a Call (SSE)
+
+`curl -N` disables buffering so each event prints as it arrives. Send
+`Accept: text/event-stream` and `"delivery": "stream"`; the terminal
+`call.end` event carries the same Call body as a sync `200`.
+
+```bash
+export GBX_URL="https://gearbox.example.com"
+export GBX_ALIAS="chat"
+export GBX_API_KEY=[REDACTED:contexted]
+
+KEY=[REDACTED:env-line]
+
+curl -N -sS "$GBX_URL/v1/calls" \
+  -H "Authorization: Bearer $GBX_API_KEY" \
+  -H "Accept: text/event-stream" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $KEY" \
+  --cacert "$GBX_CA_FILE" \
+  -d '{
+    "model": {"alias": "'"$GBX_ALIAS"'"},
+    "delivery": "stream",
+    "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "Reply with one short sentence."}]}
+    ]
+  }'
+```
+
+### Re-attach to a stream
+
+Replay the POST with the same key and body, or attach by Call id with the last
+cursor in `Last-Event-ID` (or `?after=`). A resume's `call.start` is unnumbered,
+so the cursor advances only on numbered frames.
+
+```bash
+export GBX_URL="https://gearbox.example.com"
+export GBX_API_KEY=[REDACTED:contexted]
+export CALL_ID="<call-id>"
+export CURSOR="<last-event-id>"
+
+curl -N -sS "$GBX_URL/v1/calls/$CALL_ID/events" \
+  -H "Authorization: Bearer $GBX_API_KEY" \
+  -H "Accept: text/event-stream" \
+  -H "Last-Event-ID: $CURSOR" \
+  --cacert "$GBX_CA_FILE"
+```
+
 ### Poll a Call
 
 ```bash
@@ -204,18 +260,28 @@ Node 20+; save as `call.mts` (top-level await needs ES modules) and run with
 On Node >= 23.6 you can run `node call.mts` directly; Node 22.6–23.5 runs
 `node --experimental-strip-types call.mts`. `fetch` and `crypto.randomUUID`
 are built in; streaming parses Server-Sent Events with the
-`eventsource-parser` package (`npm install eventsource-parser`). Set
+`eventsource-parser` package (`npm install eventsource-parser`). The example
+below uses `fetch`, a timeout signal and that parser; see [Streaming
+Calls](../concepts/streaming.md) for the event rules. Set
 `GBX_DELIVERY=stream` to follow a Call's event stream to `call.end`,
 `GBX_DELIVERY=async` to accept and poll, or leave it unset for synchronous
 delivery with a poll if the wait returns `202`. `GBX_ALIAS` is the alias name
-to call and `GBX_PROMPT` overrides the prompt. `GBX_IDEMPOTENCY_KEY` supplies a
+to call and `GBX_PROMPT` overrides the prompt. `GBX_CREDENTIALS` sets the
+`Gearbox-Credentials` header when the Caller has no instance credential for a
+provider in the chain; its value is an RFC 9651 dictionary such as
+`bedrock="…";type="bedrock-short-term"` (see [Supplied credentials and
+identity](../concepts/credentials.md)). `GBX_IDEMPOTENCY_KEY` supplies a
 persisted key (an empty value is treated as unset); `GBX_WAIT_SECONDS`
 (default 300) bounds polling from the moment polling begins, not the create
-request. The create fetch times out after 30 seconds: the Instance's
-documented maximum synchronous wait (25 seconds by default) plus a 5-second
-margin; a sync create that outlives it is retried with the same key, which
-replays the accepted Call. Each poll fetch is aborted at the remaining
-`GBX_WAIT_SECONDS` deadline. For a private CA, set
+request. `GBX_STREAM_TIMEOUT_SECONDS` (default 300) bounds the whole streamed
+request through an `AbortController`; aborting only detaches, so the Call keeps
+running. In stream mode provisional deltas are rendered to stderr and cleared
+with a stderr note on `reset` or `gap`; stdout carries only the authoritative
+answer from `call.end` and the `call.end:` status line. The create fetch times
+out after 30 seconds: the Instance's documented maximum synchronous wait (25
+seconds by default) plus a 5-second margin; a sync create that outlives it is
+retried with the same key, which replays the accepted Call. Each poll fetch is
+aborted at the remaining `GBX_WAIT_SECONDS` deadline. For a private CA, set
 `NODE_EXTRA_CA_CERTS=$GBX_CA_FILE`; see
 [Trusting a private CA](private-ca.md).
 
@@ -257,6 +323,11 @@ const waitSeconds = Number(process.env.GBX_WAIT_SECONDS ?? "300");
 if (!Number.isFinite(waitSeconds) || waitSeconds <= 0) {
   throw new Error("GBX_WAIT_SECONDS must be a positive number");
 }
+const streamTimeoutSeconds = Number(process.env.GBX_STREAM_TIMEOUT_SECONDS ?? "300");
+if (!Number.isFinite(streamTimeoutSeconds) || streamTimeoutSeconds <= 0) {
+  throw new Error("GBX_STREAM_TIMEOUT_SECONDS must be a positive number");
+}
+const suppliedCredentials = process.env.GBX_CREDENTIALS;
 const maxCreateAttempts = 5;
 const maxPollErrors = 5;
 const maxSyncWaitSeconds = 25;
@@ -445,6 +516,7 @@ async function createCall(): Promise<CreateOutcome> {
           Authorization: authorization,
           "Content-Type": "application/json",
           "Idempotency-Key": idempotencyKey,
+          ...(suppliedCredentials ? { "Gearbox-Credentials": suppliedCredentials } : {}),
         },
         body: JSON.stringify({
           model: { alias: alias },
@@ -467,6 +539,7 @@ async function createCall(): Promise<CreateOutcome> {
           ]
         }),
         signal: timeoutSignal(createTimeoutMs),
+        redirect: "error",
       });
     } catch (error) {
       if (attempt === maxCreateAttempts) {
@@ -508,73 +581,100 @@ async function createCall(): Promise<CreateOutcome> {
 }
 
 async function streamCall(): Promise<void> {
-  const response = await fetch(`${baseUrl}/v1/calls`, {
-    method: "POST",
-    headers: {
-      Authorization: authorization,
-      Accept: "text/event-stream",
-      "Content-Type": "application/json",
-      "Idempotency-Key": idempotencyKey,
-    },
-    body: JSON.stringify({
-      model: { alias: alias },
-      delivery: "stream",
-      messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
-    }),
-  });
-  if (!response.ok) {
-    throw new HttpError(await readProblem(response));
-  }
-  if (response.body === null) {
-    throw new Error("the streaming response has no body");
-  }
+  const controller = new AbortController();
+  const streamTimer = setTimeout(() => controller.abort(), streamTimeoutSeconds * 1000);
   const state: { callId: string; ended: Call | null } = { callId: "", ended: null };
-  const parser = createParser({
-    onEvent(event) {
-      const payload = JSON.parse(event.data) as Record<string, unknown>;
-      if (payload.type === "call.start" && typeof payload.id === "string") {
-        state.callId = payload.id;
-      } else if (payload.type === "block.delta") {
-        const delta = payload.delta as { type?: string; text?: string };
-        if (delta.type === "text" && typeof delta.text === "string") {
-          process.stdout.write(delta.text);
-        }
-      } else if (payload.type === "reset") {
-        // Earlier output was provisional; the next Attempt replays the answer.
-        process.stderr.write(
-          `\nreset: attempt ${String(payload.attempt)}: earlier output was provisional\n`,
-        );
-      } else if (payload.type === "call.end") {
-        state.ended = payload as unknown as Call;
-      }
-    },
-  });
-  const decoder = new TextDecoder();
-  for await (const chunk of response.body) {
-    parser.feed(decoder.decode(chunk, { stream: true }));
-    if (state.ended !== null) {
-      break;
+  try {
+    const response = await fetch(`${baseUrl}/v1/calls`, {
+      method: "POST",
+      headers: {
+        Authorization: authorization,
+        Accept: "text/event-stream",
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+        ...(suppliedCredentials ? { "Gearbox-Credentials": suppliedCredentials } : {}),
+      },
+      body: JSON.stringify({
+        model: { alias: alias },
+        delivery: "stream",
+        messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
+      }),
+      signal: controller.signal,
+      redirect: "error",
+    });
+    if (!response.ok) {
+      throw new HttpError(await readProblem(response));
     }
+    if (response.body === null) {
+      throw new Error("the streaming response has no body");
+    }
+    let provisional = "";
+    const parser = createParser({
+      onEvent(event) {
+        const payload = JSON.parse(event.data) as Record<string, unknown>;
+        const type =
+          event.event ?? (typeof payload.type === "string" ? payload.type : undefined);
+        if (type === "call.start" && typeof payload.id === "string") {
+          state.callId = payload.id;
+        } else if (type === "block.delta") {
+          const delta = payload.delta as { type?: string; text?: string };
+          if (delta.type === "text" && typeof delta.text === "string") {
+            provisional += delta.text;
+            process.stderr.write(delta.text);
+          }
+        } else if (type === "reset" || type === "gap") {
+          const discarded = provisional.length;
+          provisional = "";
+          process.stderr.write(
+            `\n${type}: attempt ${String(payload.attempt)}: discarded ${discarded} provisional characters\n`,
+          );
+        } else if (type === "call.end") {
+          state.ended = payload as unknown as Call;
+        }
+      },
+    });
+    const decoder = new TextDecoder();
+    for await (const chunk of response.body) {
+      parser.feed(decoder.decode(chunk, { stream: true }));
+      if (state.ended !== null) {
+        break;
+      }
+    }
+    if (state.ended === null) {
+      parser.feed(decoder.decode());
+    }
+    const call = state.ended;
+    if (call === null) {
+      throw new Error("the stream ended before call.end");
+    }
+    const answer = (call.content ?? [])
+      .filter((block) => block.type === "text" && typeof block.text === "string")
+      .map((block) => block.text)
+      .join("");
+    if (answer.length > 0) {
+      process.stdout.write(`${answer}\n`);
+    }
+    process.stderr.write("\n");
+    console.error(`call id: ${state.callId}`);
+    console.log(`call.end: ${call.state} (charge ${call.charge} micro-USD)`);
+    if (call.state === "succeeded") {
+      return;
+    }
+    if (call.error) {
+      console.error(`${problemCode(call.error.type)}: ${call.error.detail ?? call.error.title}`);
+    } else {
+      console.error(`call ended ${call.state}`);
+    }
+    process.exitCode = 1;
+  } catch (error) {
+    if (controller.signal.aborted) {
+      console.error(`call id: ${state.callId}`);
+      throw new Error(`the stream did not finish within ${streamTimeoutSeconds} seconds`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(streamTimer);
   }
-  if (state.ended === null) {
-    parser.feed(decoder.decode());
-  }
-  const call = state.ended;
-  if (call === null) {
-    throw new Error("the stream ended before call.end");
-  }
-  process.stdout.write("\n");
-  console.log(`call id: ${state.callId}`);
-  console.log(`call.end: ${call.state} (charge ${call.charge} micro-USD)`);
-  if (call.state === "succeeded") {
-    return;
-  }
-  if (call.error) {
-    console.error(`${problemCode(call.error.type)}: ${call.error.detail ?? call.error.title}`);
-  } else {
-    console.error(`call ended ${call.state}`);
-  }
-  process.exitCode = 1;
 }
 
 async function main(): Promise<void> {

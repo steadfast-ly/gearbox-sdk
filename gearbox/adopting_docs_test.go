@@ -65,6 +65,26 @@ func TestGoDocSnippetsCompile(t *testing.T) {
 	}
 }
 
+// go.md's other fragments are illustrative; its streaming snippets compile here.
+func TestGoGuideStreamSnippetsCompile(t *testing.T) {
+	data, err := os.ReadFile("../docs/guides/go.md")
+	if err != nil {
+		t.Fatalf("read go.md: %v", err)
+	}
+	count := 0
+	for i, block := range goSnippet.FindAllStringSubmatch(string(data), -1) {
+		snippet := block[1]
+		if !strings.Contains(snippet, "StreamCall(") && !strings.Contains(snippet, "AttachStream(") {
+			continue
+		}
+		count++
+		compileSnippet(t, i+1, snippetSource(snippet))
+	}
+	if count != 2 {
+		t.Fatalf("go.md has %d streaming Go snippets, want 2", count)
+	}
+}
+
 func compileSnippet(t *testing.T, n int, source string) {
 	t.Helper()
 	fset := token.NewFileSet()

@@ -12,8 +12,9 @@ description: >
 
 Gearbox is an LLM gateway. One **Call** is one model request, accepted at
 `POST /v1/calls` and run as a durable job; the answer is read from `content`
-or `output`. The API is native `/v1` with RFC 9457 problem documents: there is
-no streaming and no OpenAI- or Anthropic-compatible endpoint.
+or `output`. The API is native `/v1` with RFC 9457 problem documents, including
+SSE streaming (`delivery: "stream"`); there is no OpenAI- or
+Anthropic-compatible endpoint.
 
 Skill: https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md ·
 Docs: https://steadfast-ly.github.io/gearbox-sdk/ ·
@@ -337,6 +338,33 @@ refused `400 unsupported`.
 See https://steadfast-ly.github.io/gearbox-sdk/concepts/idempotency/ ,
 https://steadfast-ly.github.io/gearbox-sdk/concepts/delivery/ and
 https://steadfast-ly.github.io/gearbox-sdk/concepts/costs/ .
+
+## Streaming
+
+Stream a Call with `delivery: "stream"` through the streaming methods: Go
+`client.StreamCall(ctx, req, gearbox.WithIdempotencyKey(key))` and
+`client.AttachStream(ctx, callID, cursor)`; Python
+`with client.stream_call(request) as stream:` and
+`client.attach_stream(call_id, after=cursor)`. The JSON methods (`CreateCall` /
+`Run`, `create_call` / `run`) refuse `delivery: "stream"` locally.
+
+- Choose and persist the idempotency key before the stream; replaying the POST
+  with the same key and body re-attaches to the same Call. Errors carry the
+  key, Call id and cursor: Go `*gearbox.StreamError`, Python exception
+  attributes `idempotency_key`, `call_id`, `cursor`.
+- Streamed output is provisional until `call.end`. On `reset`, discard what was
+  shown since the previous `reset`; on `gap`, discard that Attempt's state; on
+  `call.detached`, re-attach with the cursor. Reasoning is not streamed.
+- Leaving the stream, `break`, context exit or task cancel only detaches: the
+  Call keeps running. `DELETE /v1/calls/{id}` (`CancelCall` / `cancel_call`) is
+  the cancel.
+- A Deployment with `capabilities.streaming: false` relays whole blocks marked
+  `degraded_rung`; `on_degraded: "fail"` refuses that. Operators gate streaming
+  with `GEARBOX_ENABLE_STREAMING` (off by default).
+- In pydantic-ai, `GearboxModel.request_stream` is buffered: it yields the
+  terminal answer after `call.end` (pydantic-ai 2.79, #4140).
+
+See https://steadfast-ly.github.io/gearbox-sdk/concepts/streaming/ .
 
 ## Problem types
 

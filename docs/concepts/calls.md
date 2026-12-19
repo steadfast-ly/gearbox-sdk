@@ -73,7 +73,7 @@ Gearbox's recovery pass. See [Sessions and cancel](sessions.md).
 
 ## Where to go next
 
-- [Sync and async](delivery.md) — how long the accept request waits.
+- [Sync, async and stream](delivery.md) — how long the accept request waits or streams.
 - [Webhooks](webhooks.md) — terminal events pushed to a configured endpoint.
 - [Idempotency and replay](idempotency.md) — sending the same request twice.
 - [Errors and problem types](errors.md) — what a failed Call carries.

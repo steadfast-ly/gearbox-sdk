@@ -65,7 +65,8 @@ nav:
       - The API contract: concepts/contract.md
       - Callers and authentication: concepts/callers.md
       - Calls and their states: concepts/calls.md
-      - Sync and async: concepts/delivery.md
+      - Sync, async and stream: concepts/delivery.md
+      - Streaming Calls: concepts/streaming.md
       - Sessions and cancel: concepts/sessions.md
       - Webhooks: concepts/webhooks.md
       - Model references and fallback: concepts/models.md

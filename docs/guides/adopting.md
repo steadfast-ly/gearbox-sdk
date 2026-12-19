@@ -510,7 +510,9 @@ print(result.output.title)
 
 Tool calls keep the normal pydantic-ai decorators. `NativeOutput` and
 `PromptedOutput` are supported. Multiple output types are not: one Gearbox Call
-carries one output schema. Streaming is not part of this version.
+carries one output schema. `request_stream` is buffered: it opens a streamed
+Call and yields the terminal answer after `call.end` (pydantic-ai 2.79, #4140).
+See [Streaming Calls](../concepts/streaming.md).
 
 pydantic-ai `BinaryContent` with an image or document media type maps to an
 `image` or `document` block with a base64 source, in user prompts and in tool
@@ -536,7 +538,7 @@ which refuses them `400 unsupported`; see [Images and documents](../concepts/med
 - [ ] `max_tokens`, `temperature`, `stop` and `thinking` mapped, or left unset
       deliberately.
 - [ ] `delivery` chosen: sync for an interactive caller, async plus polling for
-      a durable worker.
+      a durable worker, or stream for live output.
 - [ ] The idempotency key is generated and persisted before the request.
 - [ ] Retry, backoff, fallback, JSON repair and cost tracking removed.
 - [ ] Supplied credentials attached per Call, or stored Caller-scoped.
