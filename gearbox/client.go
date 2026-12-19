@@ -29,6 +29,8 @@ const (
 	defaultPoll       = 500 * time.Millisecond
 	defaultMaxPoll    = 5 * time.Second
 	defaultUserAgent  = "gearbox-sdk-go"
+	// defaultStreamIdleTimeout is three server keepalives (15 s each).
+	defaultStreamIdleTimeout = 45 * time.Second
 	// defaultMaxResponseBytes bounds a decoded response. It is generous because
 	// a content read returns the stored request plus the answer, which can be
 	// larger than the server's 16 MiB request cap.
@@ -55,7 +57,8 @@ type Client struct {
 	sleep      func(context.Context, time.Duration) error
 	randFloat  func() float64
 
-	maxResponseBytes int
+	maxResponseBytes  int
+	streamIdleTimeout time.Duration
 }
 
 // Option configures a Client.
@@ -124,6 +127,16 @@ func WithMaxResponseBytes(limit int) Option {
 	}
 }
 
+// WithStreamIdleTimeout bounds the wait for response headers and for the next
+// line of a stream. The default is 45 s, three keepalives.
+func WithStreamIdleTimeout(timeout time.Duration) Option {
+	return func(c *Client) {
+		if timeout > 0 {
+			c.streamIdleTimeout = timeout
+		}
+	}
+}
+
 // WithUserAgent replaces the User-Agent header.
 func WithUserAgent(userAgent string) Option {
 	return func(c *Client) {
@@ -162,16 +175,17 @@ func New(baseURL string, auth TokenSource, opts ...Option) (*Client, error) {
 		return nil, err
 	}
 	c := &Client{
-		base:             base,
-		auth:             auth,
-		retries:          defaultRetries,
-		backoff:          defaultBackoff,
-		maxBackoff:       defaultMaxBackoff,
-		poll:             defaultPoll,
-		maxPoll:          defaultMaxPoll,
-		userAgent:        defaultUserAgent,
-		randFloat:        mathrand.Float64,
-		maxResponseBytes: defaultMaxResponseBytes,
+		base:              base,
+		auth:              auth,
+		retries:           defaultRetries,
+		backoff:           defaultBackoff,
+		maxBackoff:        defaultMaxBackoff,
+		poll:              defaultPoll,
+		maxPoll:           defaultMaxPoll,
+		userAgent:         defaultUserAgent,
+		randFloat:         mathrand.Float64,
+		maxResponseBytes:  defaultMaxResponseBytes,
+		streamIdleTimeout: defaultStreamIdleTimeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {

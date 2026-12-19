@@ -141,6 +141,10 @@ var ErrRequestInvalid problemType
 var ErrSchemaInvalid problemType
 var ErrSelectorUnavailable problemType
 var ErrSourceUnavailable problemType
+var ErrStreamDelivery error
+var ErrStreamEventTooLarge error
+var ErrStreamInterrupted error
+var ErrStreamUsed error
 var ErrUnauthenticated problemType
 var ErrUnavailable problemType
 var ErrUnsupported problemType
@@ -176,6 +180,7 @@ func WithMaxResponseBytes(int) Option
 func WithOnBehalfOf(string) GetCallOption
 func WithPollInterval(time.Duration, time.Duration) Option
 func WithRetries(int) Option
+func WithStreamIdleTimeout(time.Duration) Option
 func WithTimeout(time.Duration) Option
 func WithTransport(http.RoundTripper) Option
 func WithUserAgent(string) Option
@@ -516,6 +521,7 @@ type Client struct {}
     String() string
   methods (*Client):
     Aliases(context.Context) (*gen.AliasesView, error)
+    AttachStream(context.Context, string, string) iter.Seq2
     CancelCall(context.Context, string) (*gen.Call, error)
     CancelSession(context.Context, string, ...CancelSessionOption) (*gen.SessionCancel, error)
     CreateCall(context.Context, *gen.CallRequest, ...CallOption) (*CreateResult, error)
@@ -529,6 +535,7 @@ type Client struct {}
     RefreshCredential(context.Context, string, Credentials) error
     Run(context.Context, *gen.CallRequest, ...CallOption) (*CreateResult, error)
     SessionCalls(context.Context, string, SessionCallsParams) (*gen.SessionCalls, error)
+    StreamCall(context.Context, *gen.CallRequest, ...CallOption) iter.Seq2
     String() string
     Usage(context.Context, UsageParams) (*gen.UsageReport, error)
     WaitCall(context.Context, string) (*gen.Call, error)
@@ -1196,19 +1203,34 @@ type StreamCallStateEventType = gen.StreamCallStateEventType
     Valid() bool
   methods (*StreamCallStateEventType):
     Valid() bool
-type StreamEventUnknown = gen.StreamEventUnknown
-  underlying struct {
-    Type string `json:"type"`
-    AdditionalProperties map[string]any `json:"-"`
-  }
+type StreamError struct {
+  Err error
+  IdempotencyKey string
+  CallID string
+  Cursor string
+}
+  methods (StreamError):
+    (none)
+  methods (*StreamError):
+    Error() string
+    Unwrap() error
+type StreamEvent struct {
+  ID string
+  Type string
+  Data jsontext.Value
+}
+  methods (StreamEvent):
+    Decode() (any, error)
+  methods (*StreamEvent):
+    Decode() (any, error)
+type StreamEventUnknown struct {
+  Type string
+  Data jsontext.Value
+}
   methods (StreamEventUnknown):
-    Get(string) (any, bool)
-    MarshalJSON() ([]byte, error)
+    (none)
   methods (*StreamEventUnknown):
-    Get(string) (any, bool)
-    MarshalJSON() ([]byte, error)
-    Set(string, any)
-    UnmarshalJSON([]byte) error
+    (none)
 type StreamGapEvent = gen.StreamGapEvent
   underlying struct {
     Attempt int `json:"attempt"`
@@ -2164,18 +2186,6 @@ type gen.StreamCallStateEventType string
     Valid() bool
   methods (*gen.StreamCallStateEventType):
     Valid() bool
-type gen.StreamEventUnknown struct {
-  Type string `json:"type"`
-  AdditionalProperties map[string]any `json:"-"`
-}
-  methods (gen.StreamEventUnknown):
-    Get(string) (any, bool)
-    MarshalJSON() ([]byte, error)
-  methods (*gen.StreamEventUnknown):
-    Get(string) (any, bool)
-    MarshalJSON() ([]byte, error)
-    Set(string, any)
-    UnmarshalJSON([]byte) error
 type gen.StreamGapEvent struct {
   Attempt int `json:"attempt"`
   Reason gen.StreamGapEventReason `json:"reason"`

@@ -84,7 +84,6 @@ type (
 	StreamCallStartEventType        = gen.StreamCallStartEventType
 	StreamCallStateEvent            = gen.StreamCallStateEvent
 	StreamCallStateEventType        = gen.StreamCallStateEventType
-	StreamEventUnknown              = gen.StreamEventUnknown
 	StreamGapEvent                  = gen.StreamGapEvent
 	StreamGapEventReason            = gen.StreamGapEventReason
 	StreamGapEventType              = gen.StreamGapEventType
