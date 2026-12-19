@@ -12,11 +12,13 @@ missing.
 just contract-test     # both language suites against GEARBOX_URL
 just contract-stub     # the reference provider stub, locally
 just contract-local    # Postgres + a Gearbox binary + the stub + the suite
+scripts/contract-smoke.sh anthropic   # one streamed Call, raw HTTP
 ```
 
 ## The interface
 
-`just contract-test` reads exactly these variables.
+`just contract-test` reads these variables; the stream cases and the smoke also
+read `GEARBOX_KEY_STREAM`.
 
 | Variable | Required | What it must name |
 | --- | --- | --- |
@@ -24,21 +26,30 @@ just contract-local    # Postgres + a Gearbox binary + the stub + the suite
 | `GEARBOX_CA_FILE` | no | A PEM bundle the suites trust for `GEARBOX_URL`. Unset means the system pool. |
 | `GEARBOX_KEY_SYNC` | yes | A static API key of an **interactive** Caller. |
 | `GEARBOX_KEY_BULK` | yes | A static API key of a **bulk** Caller with `queue_depth: 1`. |
+| `GEARBOX_KEY_STREAM` | for streams | A static API key of the interactive `contract.stream` Caller. |
 | `GEARBOX_STUB_URL` | yes | The base URL of the provider stub below. |
 
 [`instance.yaml`](instance.yaml) is the Instance fragment the suite expects:
-two Callers (`contract.sync` and `contract.bulk`), the Alias `contract`, and the
-Deployment `contract-stub` pointing at the stub. Merge it into an Instance, or
-let `just contract-local` start the whole file. The names in it are part of the
-interface: the suite calls Alias `contract` and the bulk Caller's queue depth is
-one.
+three Callers (`contract.sync`, `contract.bulk` and `contract.stream`), the
+Alias `contract`, and the Deployment `contract-stub` pointing at the stub.
+Merge it into an Instance, or let `just contract-local` start the whole file.
+The names in it are part of the interface: the suite calls Alias `contract`
+and the bulk Caller's queue depth is one. Stream cases use the interactive
+Caller `contract.stream`, which grants
+the family `stream-stub` and Alias `contract`; `contract-stream-anthropic`
+(`streaming: true`, `base_url` the stub root) is selected with a Selector
+naming `provider`.
 
-Three environment requirements the fragment cannot satisfy by itself:
+Environment requirements the fragment cannot satisfy by itself:
 
 - `GEARBOX_ENABLE_MEDIA=true`. The media scenarios send image and document
   blocks; with the media surface switched off the server answers
   `400 request_invalid` for every block carrying `source` or `content_blocks`.
   The suite never reads the setting itself.
+- `GEARBOX_ENABLE_STREAMING=true` for stream cases and the smoke, and
+  `GEARBOX_RETRY_CALLER_CAP` high enough for the retry-bearing cases in one
+  minute (each `provider_error` retry costs 5 tokens, each ambiguous 10; default
+  50). `contract-local.sh` sets the switch on and the cap to 1000.
 - `GEARBOX_API_SESSION_CANCEL_BATCH=1`. The Session-cancel scenario counts the
   cancel requests the client actually sends and requires more than one for
   three Calls; a larger batch fails the scenario with a message saying so. The
@@ -49,7 +60,9 @@ Three environment requirements the fragment cannot satisfy by itself:
   `instance_credentials.openai.secret_file` must exist and be non-empty at boot:
   `/tmp/gearbox-contract/openai-key` is the path the CI harness creates, and any
   non-empty value works because the stub never sees the instance key. The local
-  helper substitutes its own temporary path.
+  helper substitutes its own temporary path. The stream Caller's
+  `instance_credentials.anthropic.secret_file` (`/tmp/gearbox-contract/anthropic-key`)
+  follows the same rule.
 
 Run the two suites **serially** against one server. Both share the bulk Caller,
 whose `queue_depth` is one, so a Go and a Python bulk scenario running at the
@@ -60,8 +73,9 @@ same time see each other's open Call and one of them fails with
 
 [`stub/`](stub) is a dependency-free Go program (the module is separate so
 `go build ./...` at the repository root does not see it). It serves an
-OpenAI-compatible chat-completions surface and records what it saw. This is the
-whole contract; an implementation of it in any language is a valid stub.
+OpenAI-compatible chat-completions surface and records what it saw. It also
+serves the Anthropic Messages surface, streaming included. This is the whole
+contract; an implementation of it in any language is a valid stub.
 
 ### `POST /v1/chat/completions`
 
@@ -113,13 +127,38 @@ a one-element array of the `items` instance, `"stub"` for a string, the
 The completion carries `usage` (`prompt_tokens`, `completion_tokens`,
 `total_tokens`), which is what the server meters and prices.
 
+### `POST /v1/messages`
+
+Accepts an Anthropic Messages request body. `stream: true` answers
+`text/event-stream` with `message_start`, `content_block_start`,
+`content_block_delta` (`text_delta`, or `input_json_delta` for a tool call),
+`content_block_stop`, `message_delta` (with usage) and `message_stop`; without
+`stream` it answers the JSON Message twin. Both share the fixture text `stub
+answer` and usage `input_tokens: 10`, `output_tokens: 5` (the stream carries the
+input on `message_start` and the final output on `message_delta`).
+
+Markers come from the final message when it is a `user` message, so a tool
+round trip's `tool_result`-only user turn carries none and ends as text while
+`last_user_text` keeps the earlier prompt: `STREAM_TOOL` streams one `tool_use`
+block for the first declared tool as `input_json_delta` fragments;
+`STREAM_ERROR:<id>` emits the `error` event `overloaded_error` after the first
+delta (no retry headers); `STREAM_CUT:<id>` closes after the first delta with no
+completion marker; `STREAM_HOLD:<id>` holds after the first delta until
+`/release?marker=<id>`, request-context done, or the hold ceiling;
+`STREAM_PAUSE_<ms>` pauses before the next delta; `STREAM_SILENCE_<s>` sends
+`ping` events only before the first block. `STREAM_ERROR`, `STREAM_CUT` and
+`STREAM_HOLD` fire once per unique id; the others apply every time.
+
 ### `GET /calls`
 
 Answers `{"calls": [...]}`: one entry per answered request, oldest first, each
 with `index`, `authorization_sha256`, `model`, `last_user_text`, `final_role`,
 `tool_names`, `assistant_tool_call_ids`, `issued_tool_call_ids`, `tool_call_id`,
 `tool_result`, `media`, `hold`, `response_format_type`, `delay_ms`, `reply`
-(`text`, `tool_call`, `json`, `length` or `error`) and `created_at`.
+(`text`, `tool_call`, `json`, `length` or `error`) and `created_at`. `route`
+names the stub route (`/v1/chat/completions` or `/v1/messages`), `stream`
+whether the request asked for a stream, and `api_key_sha256` is the digest of
+`X-Api-Key` when the request carried one.
 `last_user_text` is the text of the last `user` message, which survives a tool
 round trip's tool result; `final_role` names the message the rules above looked
 at. `media` lists one descriptor `{"kind", "media_type", "size", "sha256"}` per
@@ -132,7 +171,8 @@ the client sent back, so a dropped or garbled id is visible.
 `authorization_sha256` is the hex SHA-256 of the **raw `Authorization` header
 value** — `sha256("Bearer " + key)` for a key. The stub never records the header
 itself, so a test can prove which credential reached the provider without
-writing the credential anywhere.
+writing the credential anywhere. `api_key_sha256` digests the raw `X-Api-Key`
+header the same way.
 
 ### `GET /healthz`
 
@@ -141,12 +181,13 @@ is the one answering.
 
 ### `POST /release?marker=M`
 
-Releases the `HOLD` turns whose text carries `M`. Releases are sticky: a later
-turn with the same marker answers immediately, while a turn with another marker
-keeps waiting. A request without `marker` is a `400`. The hold ceiling (60 s)
-answers a forgotten hold normally, so a failed test cannot leave a provider
-request behind even if its cleanup does not run. The suite releases each test's
-own marker, so one test cannot open another's hold.
+Releases the `HOLD` turns whose text carries `M` (a `STREAM_HOLD:<id>` releases
+on its id). Releases are sticky: a later turn with the same marker answers
+immediately, while a turn with another marker keeps waiting. A request without
+`marker` is a `400`. The hold ceiling (60 s) answers a forgotten hold normally,
+so a failed test cannot leave a provider request behind even if its cleanup
+does not run. The suite releases each test's own marker, so one test cannot
+open another's hold.
 
 ### Running it
 
@@ -234,14 +275,25 @@ It:
 1. starts a throwaway Postgres container,
 2. generates a CA and a server certificate for `127.0.0.1`, with the RFC 5280
    extensions Python's ssl requires,
-3. writes the Instance file, the stub's OpenAI instance key and two static API
-   keys,
+3. writes the Instance file, the stub's OpenAI and Anthropic instance keys and
+   three static API keys,
 4. runs `migrate`, `api` and `worker` with `GEARBOX_ENABLE_MEDIA=true`, starts
-   the stub, and exports the five variables above,
+   the stub, and exports the six variables above,
 5. runs `just contract-test` and stops everything on exit.
 
 ```sh
 GEARBOX_BIN=/path/to/gearbox just contract-local
+```
+
+`scripts/contract-smoke.sh <format>` boots the same stack (the helper also
+writes the Anthropic key, sets `GEARBOX_ENABLE_STREAMING=true` and a raised
+`GEARBOX_RETRY_CALLER_CAP`, and exports `GEARBOX_KEY_STREAM`) and sends one
+streamed Call through the raw HTTP API for that format (currently `anthropic`),
+asserting `call.start`, a `block.delta`, `call.end` succeeded, the read-back
+Call and the stub's stream record:
+
+```sh
+GEARBOX_BIN=/path/to/gearbox scripts/contract-smoke.sh anthropic
 ```
 
 Ports are overridable for a host already using the defaults:
@@ -263,7 +315,7 @@ from the process it launched (`/healthz` must report that pid), so a stray stub
 cannot stand in for the one under test.
 
 `CONTRACT_HOLD=1` keeps the stack running after a successful suite, prints the
-five variables as `export` lines, and waits until interrupted. That is how a
+six variables as `export` lines, and waits until interrupted. That is how a
 maintainer reruns the suite against one stack:
 
 ```sh
@@ -273,6 +325,7 @@ just contract-test
 ```
 
 The CI path is a server build that starts Gearbox and the stub itself and then
-runs `just contract-test` with the five variables set. It must create the
+runs `just contract-test` with the six variables set. It must create the
 instance-credential file the fragment names and start Gearbox with
-`GEARBOX_ENABLE_MEDIA=true`.
+`GEARBOX_ENABLE_MEDIA=true`. Stream cases also need `GEARBOX_ENABLE_STREAMING=true`,
+the Anthropic key file and a raised `GEARBOX_RETRY_CALLER_CAP`.

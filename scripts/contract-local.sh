@@ -55,13 +55,16 @@ echo "==> certificates"
 
 echo "==> instance config and keys"
 printf 'contract-instance-openai-key\n' > "$WORK/openai-key"
+printf 'contract-instance-anthropic-key\n' > "$WORK/anthropic-key"
 sed -e "s|/tmp/gearbox-contract/openai-key|$WORK/openai-key|" \
+    -e "s|/tmp/gearbox-contract/anthropic-key|$WORK/anthropic-key|" \
     -e "s|127.0.0.1:8099|127.0.0.1:$STUB_PORT|" \
     "$ROOT/contract/instance.yaml" > "$WORK/instance.yaml"
 
 KEY_SYNC="$(openssl rand -hex 24)"
 KEY_BULK="$(openssl rand -hex 24)"
-API_KEYS="{\"$KEY_SYNC\":\"contract.sync\",\"$KEY_BULK\":\"contract.bulk\"}"
+KEY_STREAM="$(openssl rand -hex 24)"
+API_KEYS="{\"$KEY_SYNC\":\"contract.sync\",\"$KEY_BULK\":\"contract.bulk\",\"$KEY_STREAM\":\"contract.stream\"}"
 
 echo "==> postgres"
 if ! docker run -d --name "$PG_NAME" \
@@ -103,6 +106,8 @@ export GEARBOX_HTTP_IN_CLUSTER_TLS_KEY_FILE="$WORK/certs/server.key"
 export GEARBOX_HTTP_HEALTH_ADDR="127.0.0.1:$HEALTH_PORT"
 export GEARBOX_API_SESSION_CANCEL_BATCH=1
 export GEARBOX_ENABLE_MEDIA=true
+export GEARBOX_ENABLE_STREAMING=true
+export GEARBOX_RETRY_CALLER_CAP=1000
 export GEARBOX_LOG_FORMAT=text
 
 echo "==> migrate"
@@ -171,14 +176,22 @@ if (( ready == 0 )); then
     exit 1
 fi
 
-echo "==> contract-test"
+if [[ -z "${CONTRACT_SMOKE_FORMAT:-}" ]]; then
+    echo "==> contract-test"
+fi
 export GEARBOX_URL="https://127.0.0.1:$API_PORT"
 export GEARBOX_CA_FILE="$WORK/certs/ca.pem"
 export GEARBOX_KEY_SYNC="$KEY_SYNC"
 export GEARBOX_KEY_BULK="$KEY_BULK"
+export GEARBOX_KEY_STREAM="$KEY_STREAM"
 export GEARBOX_STUB_URL="http://127.0.0.1:$STUB_PORT"
 status=0
-just --justfile "$ROOT/justfile" contract-test || status=$?
+if [[ -n "${CONTRACT_SMOKE_FORMAT:-}" ]]; then
+    echo "==> contract-smoke $CONTRACT_SMOKE_FORMAT"
+    (cd "$ROOT/contract/stub" && go run ./cmd/smoke -format "$CONTRACT_SMOKE_FORMAT") || status=$?
+else
+    just --justfile "$ROOT/justfile" contract-test || status=$?
+fi
 
 if (( status == 0 )) && [[ "${CONTRACT_HOLD:-0}" == "1" ]]; then
     HOLDING=1
@@ -189,6 +202,7 @@ if (( status == 0 )) && [[ "${CONTRACT_HOLD:-0}" == "1" ]]; then
     export GEARBOX_CA_FILE='$GEARBOX_CA_FILE'
     export GEARBOX_KEY_SYNC='$GEARBOX_KEY_SYNC'
     export GEARBOX_KEY_BULK='$GEARBOX_KEY_BULK'
+    export GEARBOX_KEY_STREAM='$GEARBOX_KEY_STREAM'
     export GEARBOX_STUB_URL='$GEARBOX_STUB_URL'
     re-run the suite: just contract-test
     logs: $WORK/api.log $WORK/worker.log $WORK/stub.log
