@@ -57,11 +57,15 @@ pydantic-ai section shows `BinaryContent` in prompts and tool returns.
 ## Install the skill
 
 Review the skill file before installing. Prefer a project-level install so the
-skill is versioned with the code. The site serves the skill and OpenAPI
-document from the same pinned SDK as these docs. No tagged release exists yet:
-these URLs track the pinned pre-release SDK. After the first release, pin to
-the release tag instead of `main`. See [Installing](installing.md) for the
-same rule.
+skill is versioned with the code. The Pages site is built from `main`, so the
+hosted skill and OpenAPI document track the latest `main` and match the latest
+release once the release is tagged. For a pinned copy, fetch from the release
+tag you install:
+
+- skill: https://raw.githubusercontent.com/steadfast-ly/gearbox-sdk/vX.Y.Z/skills/gearbox/SKILL.md
+- OpenAPI: https://raw.githubusercontent.com/steadfast-ly/gearbox-sdk/vX.Y.Z/api/openapi.yaml
+
+See [Installing](installing.md) for the same rule.
 
 ### Claude Code
 
@@ -98,5 +102,5 @@ curl -fsSL \
 
 Codex-style harnesses read `AGENTS.md` (or the project's system prompt). Add
 the copy-paste block above to `AGENTS.md`, or include the contents of the
-installed `SKILL.md` in the harness's context file. After the first release,
-pin any fetched copy to the release tag, not `main`.
+installed `SKILL.md` in the harness's context file. Pin any fetched copy to
+the release tag, not `main`.

@@ -11,8 +11,8 @@ The compiled examples this guide refers to live in
 
 ## Install
 
-See [Installing](installing.md) for the pinned-commit command and the release
-command that applies from the first release.
+See [Installing](installing.md) for the release install command and pinning an
+exact version.
 
 ```go
 import "github.com/steadfast-ly/gearbox-sdk/gearbox"

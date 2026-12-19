@@ -113,9 +113,9 @@ down.
 A release is a tag on `origin/main`. Tags are immutable: repair a bad release
 with the next patch version, never by moving a tag.
 
-The first release is cut after S3. Before the Python client exists the
-distribution is an empty package, and publishing `0.1.0` would spend an
-immutable version on nothing.
+The first release, `0.2.0`, was cut after S3. Before the Python client
+existed the distribution was an empty package, and publishing `0.1.0` would
+have spent an immutable version on nothing.
 
 ```sh
 just release 0.2.0

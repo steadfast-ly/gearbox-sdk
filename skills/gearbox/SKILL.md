@@ -49,11 +49,13 @@ https://steadfast-ly.github.io/gearbox-sdk/guides/getting-admitted/ .
 
 ## Install
 
-No tagged release yet: install from this pinned commit (release installs
-`@vX.Y.Z` and PyPI `steadfast-gearbox` apply from the first release). The site
-serves this skill and the OpenAPI document from the same pinned SDK; after the
-first release, pin to the release tag instead of `main`. See
-https://steadfast-ly.github.io/gearbox-sdk/guides/installing/ .
+Install a released version and pin it exactly. The site serves this skill and
+the OpenAPI document from `main`, which matches the latest release once the
+release is tagged; for a pinned copy, fetch from the release tag you install:
+https://raw.githubusercontent.com/steadfast-ly/gearbox-sdk/vX.Y.Z/skills/gearbox/SKILL.md
+and
+https://raw.githubusercontent.com/steadfast-ly/gearbox-sdk/vX.Y.Z/api/openapi.yaml .
+See https://steadfast-ly.github.io/gearbox-sdk/guides/installing/ .
 
 Go — in a fresh directory start the module (`go mod init <module>`; skip in an
 existing module), write code that imports the SDK first, then fetch the module
@@ -61,14 +63,14 @@ and tidy:
 
 ```sh
 go mod init <module>
-go get github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713
+go get github.com/steadfast-ly/gearbox-sdk@v0.2.0
 go mod tidy
 ```
 
 Python:
 
 ```sh
-pip install "steadfast-gearbox @ git+https://github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713#subdirectory=python"
+pip install steadfast-gearbox==0.2.0
 ```
 
 The Python examples import `httpx` directly for CA trust; `httpx` is a runtime
