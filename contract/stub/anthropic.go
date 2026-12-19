@@ -110,24 +110,21 @@ func (s *server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	recorded := record{
-		Route:                "/v1/messages",
-		Stream:               req.Stream,
-		AuthorizationSHA256:  sha256Hex(r.Header.Get("Authorization")),
-		APIKeySHA256:         apiKeyDigest(r.Header.Get("X-Api-Key")),
-		Model:                req.Model,
-		LastUserText:         lastUser,
-		FinalRole:            anthropicFinalRole(req.Messages),
-		ToolNames:            anthropicToolNames(req.Tools),
-		AssistantToolCallIDs: assistantIDs,
-		ToolCallID:           toolCallID,
-		ToolResult:           toolResult,
-		Media:                media,
-		Hold:                 hold,
-		DelayMS:              int(markers.Pause / time.Millisecond),
-		Reply:                reply,
-		CreatedAt:            s.now().UTC().Format(time.RFC3339Nano),
-	}
+	recorded := newRecord(r, "/v1/messages", req.Stream)
+	recorded.AuthorizationSHA256 = sha256Hex(r.Header.Get("Authorization"))
+	recorded.APIKeySHA256 = apiKeyDigest(r.Header.Get("X-Api-Key"))
+	recorded.Model = req.Model
+	recorded.LastUserText = lastUser
+	recorded.FinalRole = anthropicFinalRole(req.Messages)
+	recorded.ToolNames = anthropicToolNames(req.Tools)
+	recorded.AssistantToolCallIDs = assistantIDs
+	recorded.ToolCallID = toolCallID
+	recorded.ToolResult = toolResult
+	recorded.Media = media
+	recorded.Hold = hold
+	recorded.DelayMS = int(markers.Pause / time.Millisecond)
+	recorded.Reply = reply
+	recorded.CreatedAt = s.now().UTC().Format(time.RFC3339Nano)
 	index := s.append(recorded)
 	toolID := fmt.Sprintf("toolu_stub_%d", index)
 	if toolCall {

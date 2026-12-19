@@ -1,14 +1,15 @@
 // Command stub is the reference provider stub for the Gearbox contract suite.
 //
-// It serves the OpenAI-compatible and Anthropic-compatible surfaces
-// contract/README.md specifies, so the public repository owns both halves of
-// the live test contract: the scenarios in contract/go and contract/python, and
-// the provider they run against.
+// It serves the OpenAI-compatible, Anthropic-compatible and Bedrock Converse
+// surfaces contract/README.md specifies, so the public repository owns both
+// halves of the live test contract: the scenarios in contract/go and
+// contract/python, and the provider they run against.
 package main
 
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -40,6 +42,9 @@ const (
 
 func main() {
 	addr := flag.String("addr", envOr("GEARBOX_STUB_ADDR", defaultAddr), "listen address")
+	tlsAddr := flag.String("tls-addr", envOr("GEARBOX_STUB_TLS_ADDR", ""), "TLS listen address")
+	tlsCert := flag.String("tls-cert", envOr("GEARBOX_STUB_TLS_CERT", ""), "TLS certificate file")
+	tlsKey := flag.String("tls-key", envOr("GEARBOX_STUB_TLS_KEY", ""), "TLS key file")
 	flag.Parse()
 
 	delay, err := parseSlowDelay(os.Getenv("GEARBOX_STUB_SLOW_MS"))
@@ -48,10 +53,38 @@ func main() {
 	}
 
 	s := newServer(delay)
+	handler := s.handler()
+	if *tlsAddr != "" {
+		if *tlsCert == "" || *tlsKey == "" {
+			log.Fatalf("stub: -tls-addr needs -tls-cert and -tls-key")
+		}
+		ln, err := newTLSListener(*tlsAddr, *tlsCert, *tlsKey)
+		if err != nil {
+			log.Fatalf("stub: %v", err)
+		}
+		log.Printf("stub: TLS listening on %s", ln.Addr())
+		go func() {
+			if err := http.Serve(ln, handler); err != nil {
+				log.Fatalf("stub: TLS serve: %v", err)
+			}
+		}()
+	}
 	log.Printf("stub: listening on %s (pid %d, SLOW turns take %s)", *addr, os.Getpid(), delay)
-	if err := http.ListenAndServe(*addr, s.handler()); err != nil {
+	if err := http.ListenAndServe(*addr, handler); err != nil {
 		log.Fatalf("stub: %v", err)
 	}
+}
+
+// newTLSListener loads the server certificate and binds the TLS listener.
+func newTLSListener(addr, certFile, keyFile string) (net.Listener, error) {
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load TLS certificate: %w", err)
+	}
+	return tls.Listen("tcp", addr, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	})
 }
 
 // parseSlowDelay reads GEARBOX_STUB_SLOW_MS. The floor is part of the contract
@@ -81,12 +114,13 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-// record is one chat completion the stub answered, as GET /calls reports it.
+// record is one provider request the stub answered, as GET /calls reports it.
 // It never carries the Authorization header itself, only its digest.
 type record struct {
 	Index                int               `json:"index"`
 	Route                string            `json:"route"`
 	Stream               bool              `json:"stream"`
+	TLS                  bool              `json:"tls"`
 	AuthorizationSHA256  string            `json:"authorization_sha256"`
 	APIKeySHA256         string            `json:"api_key_sha256,omitempty"`
 	Model                string            `json:"model"`
@@ -103,6 +137,16 @@ type record struct {
 	DelayMS              int               `json:"delay_ms"`
 	Reply                string            `json:"reply"`
 	CreatedAt            string            `json:"created_at"`
+}
+
+// newRecord starts a call record with the route, stream flag and whether the
+// request arrived over TLS.
+func newRecord(r *http.Request, route string, stream bool) record {
+	return record{
+		Route:  route,
+		Stream: stream,
+		TLS:    r.TLS != nil,
+	}
 }
 
 // mediaDescriptor is what one image or file content part carried: its kind,
@@ -159,6 +203,7 @@ func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/chat/completions", s.handleChat)
 	mux.HandleFunc("/v1/messages", s.handleMessages)
+	mux.HandleFunc("/model/", s.handleBedrock)
 	mux.HandleFunc("/calls", s.handleCalls)
 	mux.HandleFunc("/release", s.handleRelease)
 	mux.HandleFunc("/healthz", s.handleHealth)
@@ -294,23 +339,21 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		content = "stub answer"
 	}
 
-	recorded := record{
-		Route:                "/v1/chat/completions",
-		AuthorizationSHA256:  sha256Hex(r.Header.Get("Authorization")),
-		Model:                req.Model,
-		LastUserText:         lastUser.text,
-		FinalRole:            last.role,
-		ToolNames:            toolNames(req.Tools),
-		AssistantToolCallIDs: assistantIDs,
-		ToolCallID:           toolCallID,
-		ToolResult:           toolResult,
-		Media:                media,
-		Hold:                 hold,
-		ResponseFormatType:   formatType,
-		DelayMS:              int(delay / time.Millisecond),
-		Reply:                reply,
-		CreatedAt:            s.now().UTC().Format(time.RFC3339Nano),
-	}
+	recorded := newRecord(r, "/v1/chat/completions", false)
+	recorded.AuthorizationSHA256 = sha256Hex(r.Header.Get("Authorization"))
+	recorded.Model = req.Model
+	recorded.LastUserText = lastUser.text
+	recorded.FinalRole = last.role
+	recorded.ToolNames = toolNames(req.Tools)
+	recorded.AssistantToolCallIDs = assistantIDs
+	recorded.ToolCallID = toolCallID
+	recorded.ToolResult = toolResult
+	recorded.Media = media
+	recorded.Hold = hold
+	recorded.ResponseFormatType = formatType
+	recorded.DelayMS = int(delay / time.Millisecond)
+	recorded.Reply = reply
+	recorded.CreatedAt = s.now().UTC().Format(time.RFC3339Nano)
 	index := s.append(recorded)
 
 	var calls []toolCall
