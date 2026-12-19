@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from gearbox import AsyncClient, CallRequest, CallRequestDelivery, CallState
+from gearbox import AsyncClient, CallRequest, CallRequestDelivery, CallState, SelectorRef
 from gearbox.pydantic_ai import GearboxModel, make_agent
 from pydantic_ai import NativeOutput
 from pydantic_ai.messages import BinaryContent
@@ -20,6 +20,10 @@ from support import (
     MODEL_ALIAS,
     PDF_BYTES,
     PNG_BYTES,
+    STREAM_FORMATS,
+    STREAM_KEY_ENV,
+    assert_attempt,
+    assert_stub_route,
     async_transport,
     make_async_client,
     marker,
@@ -223,6 +227,40 @@ async def _accepted_call(client: _CancelSpy, *, timeout: float = 10.0) -> str:
             raise TimeoutError("the adapter never accepted a Call to cancel")
         await asyncio.sleep(0.05)
     return client.accepted[0]
+
+
+def test_stream_run_stream_matches_sync_twin() -> None:
+    async def scenario() -> None:
+        client = make_async_client(STREAM_KEY_ENV)
+        try:
+            mark = marker("pai-stream")
+            model = SelectorRef(family="stream-stub", version="1", provider="openai")
+            agent = make_agent(GearboxModel(client, model))
+            async with agent.run_stream(f"{mark} hello") as streamed:
+                text = await streamed.get_output()
+                usage = streamed.usage
+            calls = (await client.list_calls(family="stream-stub", limit=1)).calls
+            assert calls, "the streamed Call is missing from list_calls"
+            readback = await client.get_call(calls[0].id)
+            assert readback.state == CallState.SUCCEEDED
+            assert str(readback.delivery) == "stream"
+            assert readback.resolved.chain[0].name == STREAM_FORMATS[0].deployment
+            assert_attempt(readback, 0, STREAM_FORMATS[0].deployment, 0, "succeeded")
+            sync_result = await agent.run(f"{mark} hello")
+            assert text == sync_result.output == "stub answer"
+            assert usage.requests == 1, "usage must be counted once from call.end"
+            assert usage.input_tokens == 10 and usage.output_tokens == 5
+            records = stub_calls_for(mark)
+            assert len(records) == 2, records
+            streamed_records = [record for record in records if record["stream"]]
+            synced_records = [record for record in records if not record["stream"]]
+            assert len(streamed_records) == 1 and len(synced_records) == 1, records
+            assert_stub_route(streamed_records[0], STREAM_FORMATS[0], True)
+            assert_stub_route(synced_records[0], STREAM_FORMATS[0], False)
+        finally:
+            await client.close()
+
+    run(scenario())
 
 
 def test_cancellation_sends_cancel_call() -> None:

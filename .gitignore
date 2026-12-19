@@ -4,6 +4,8 @@
 /docs/skill/
 /docs/openapi.yaml
 /dist/
+/contract/ts/node_modules/
+/contract/ts/.call-*.mts
 /python/dist/
 __pycache__/
 *.egg-info/

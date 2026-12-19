@@ -8,11 +8,16 @@ import http.server
 import json
 import os
 import re
+import select
 import ssl
+import subprocess
+import sys
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -26,14 +31,19 @@ from gearbox import (
     Client,
     ContentBlock,
     ContentBlockType,
+    Credential,
     GearboxError,
     MediaSource,
     MediaSourceType,
     Message,
     MessageRole,
+    SelectorRef,
+    bedrock_short_term_key,
 )
 
 MODEL_ALIAS = "contract"
+STREAM_KEY_ENV = "GEARBOX_KEY_STREAM"
+BEDROCK_SECRET = "bedrock-api-key-stub!"
 SYNC_KEY_ENV = "GEARBOX_KEY_SYNC"
 BULK_KEY_ENV = "GEARBOX_KEY_BULK"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -101,6 +111,143 @@ def text_request(text: str) -> CallRequest:
             )
         ],
     )
+
+
+@dataclass(frozen=True)
+class StreamFormat:
+    provider: str
+    deployment: str
+    route: str
+    sync_route: str
+    credentials: dict[str, Credential] | None = None
+    tls: bool = False
+
+
+STREAM_FORMATS: tuple[StreamFormat, ...] = (
+    StreamFormat(
+        "openai",
+        "contract-stream-openai",
+        "/v1/chat/completions",
+        "/v1/chat/completions",
+    ),
+    StreamFormat(
+        "anthropic",
+        "contract-stream-anthropic",
+        "/v1/messages",
+        "/v1/messages",
+    ),
+    StreamFormat(
+        "bedrock",
+        "contract-stream-bedrock",
+        "/model/contract-model/converse-stream",
+        "/model/contract-model/converse",
+        {"bedrock": bedrock_short_term_key(BEDROCK_SECRET)},
+        True,
+    ),
+)
+
+
+def stream_request(provider: str, text: str) -> CallRequest:
+    return CallRequest(
+        model=SelectorRef(family="stream-stub", version="1", provider=provider),
+        messages=[
+            Message(
+                role=MessageRole.USER,
+                content=[ContentBlock(type=ContentBlockType.TEXT, text=text)],
+            )
+        ],
+    )
+
+
+def alias_request(alias: str, text: str) -> CallRequest:
+    return CallRequest(
+        model=AliasRef(alias=alias),
+        messages=[
+            Message(
+                role=MessageRole.USER,
+                content=[ContentBlock(type=ContentBlockType.TEXT, text=text)],
+            )
+        ],
+    )
+
+
+def assert_stub_route(record: dict[str, Any], fmt: StreamFormat, stream: bool) -> None:
+    want_route = fmt.route if stream else fmt.sync_route
+    assert record["route"] == want_route, record
+    assert record["stream"] is stream, record
+    assert record["tls"] is fmt.tls, record
+
+
+def assert_attempt(
+    call: Call,
+    index: int,
+    deployment: str,
+    rung: int,
+    state: str,
+    outcome: str | None = None,
+) -> None:
+    assert index < len(call.attempts), f"call has {len(call.attempts)} Attempts"
+    attempt = call.attempts[index]
+    assert attempt.deployment == deployment, attempt
+    assert attempt.rung == rung, attempt
+    assert str(attempt.state) == state, attempt
+    if outcome is None:
+        assert attempt.outcome is None, attempt
+    else:
+        assert attempt.outcome is not None and str(attempt.outcome) == outcome, attempt
+
+
+def assert_held_delete_settled(end: Call, readback: Call, deployment: str) -> None:
+    """A held in-flight DELETE ends cancelled unless the provider responds first."""
+    assert str(end.state) in {"cancelled", "succeeded", "failed"}, end
+    assert end.state == readback.state, (end.state, readback.state)
+    assert len(end.attempts) == 1 and len(readback.attempts) == 1, (
+        end.attempts,
+        readback.attempts,
+    )
+    attempt, read_attempt = end.attempts[0], readback.attempts[0]
+    assert attempt.deployment == deployment and attempt.rung == 0, attempt
+    assert (
+        read_attempt.deployment,
+        read_attempt.rung,
+        str(read_attempt.state),
+        str(read_attempt.outcome),
+    ) == (
+        attempt.deployment,
+        attempt.rung,
+        str(attempt.state),
+        str(attempt.outcome),
+    ), (attempt, read_attempt)
+    if str(end.state) == "cancelled":
+        assert str(attempt.state) == "failed" and str(attempt.outcome) == "cancelled", attempt
+    elif str(end.state) == "succeeded":
+        assert str(attempt.state) == "succeeded" and attempt.outcome is None, attempt
+    else:
+        assert str(attempt.state) == "failed", attempt
+
+
+def delta_text(events: list[Any]) -> str:
+    return "".join(
+        str(delta.text or "")
+        for event in events
+        if str(getattr(event, "type", "")) == "block.delta"
+        for delta in [event.delta]
+        if str(delta.type) == "text"
+    )
+
+
+def input_json(events: list[Any]) -> str:
+    return "".join(
+        str(delta.partial_json or "")
+        for event in events
+        if str(getattr(event, "type", "")) == "block.delta"
+        for delta in [event.delta]
+        if str(delta.type) == "input_json"
+    )
+
+
+def event_types(events: list[Any]) -> list[str]:
+    return [str(getattr(event, "type", "")) for event in events]
 
 
 def base64_source(media_type: str, data: bytes) -> MediaSource:
@@ -216,6 +363,191 @@ def _find_placeholder(root: Any, pointer: str) -> tuple[str, str] | None:
 def async_transport() -> httpx.AsyncBaseTransport | None:
     verify = _verify()
     return httpx.AsyncHTTPTransport(verify=verify) if verify else None
+
+
+def sync_transport() -> httpx.BaseTransport:
+    return httpx.HTTPTransport(verify=_verify() or True)
+
+
+def async_http_transport() -> httpx.AsyncBaseTransport:
+    return httpx.AsyncHTTPTransport(verify=_verify() or True)
+
+
+class MethodRecorder(httpx.BaseTransport):
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self._inner = inner
+        self.methods: list[str] = []
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.methods.append(request.method)
+        return self._inner.handle_request(request)
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+class AsyncMethodRecorder(httpx.AsyncBaseTransport):
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+        self.methods: list[str] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.methods.append(request.method)
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+class CutBeforeFrame(httpx.BaseTransport):
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self._inner = inner
+        self.cut = False
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        response = self._inner.handle_request(request)
+        if not self.cut and request.method == "POST" and request.url.path == "/v1/calls":
+            self.cut = True
+            response.close()
+            raise httpx.ReadError("contract: cut before the first frame")
+        return response
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+class AsyncCutBeforeFrame(httpx.AsyncBaseTransport):
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+        self.cut = False
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self._inner.handle_async_request(request)
+        if not self.cut and request.method == "POST" and request.url.path == "/v1/calls":
+            self.cut = True
+            await response.aclose()
+            raise httpx.ReadError("contract: cut before the first frame")
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+_STREAM_CHILD_SCRIPT = r"""
+import asyncio
+import os
+import sys
+
+import httpx
+from gearbox import AsyncClient, Client
+
+mode, mark, log_path = sys.argv[1], sys.argv[2], sys.argv[3]
+
+
+def log_method(method):
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write(method + "\n")
+
+
+class SyncLog(httpx.BaseTransport):
+    def __init__(self):
+        self.inner = httpx.HTTPTransport(verify=os.environ.get("GEARBOX_CA_FILE") or True)
+
+    def handle_request(self, request):
+        log_method(request.method)
+        return self.inner.handle_request(request)
+
+    def close(self):
+        self.inner.close()
+
+
+class AsyncLog(httpx.AsyncBaseTransport):
+    def __init__(self):
+        self.inner = httpx.AsyncHTTPTransport(verify=os.environ.get("GEARBOX_CA_FILE") or True)
+
+    async def handle_async_request(self, request):
+        log_method(request.method)
+        return await self.inner.handle_async_request(request)
+
+    async def aclose(self):
+        await self.inner.aclose()
+
+
+request = {
+    "model": {"family": "stream-stub", "version": "1", "provider": "openai"},
+    "messages": [
+        {"role": "user", "content": [{"type": "text", "text": f"STREAM_HOLD:{mark} {mark}"}]}
+    ],
+}
+state = {"call_id": ""}
+
+
+def observe(event):
+    if type(event).__name__ == "StreamCallStartEvent":
+        state["call_id"] = event.id
+    if type(event).__name__ == "StreamBlockDeltaEvent":
+        print(f"READY {state['call_id']}", flush=True)
+
+
+if mode == "sync":
+    client = Client(os.environ["GEARBOX_URL"], os.environ["GEARBOX_KEY_STREAM"], transport=SyncLog())
+    try:
+        with client.stream_call(request) as stream:
+            for event in stream:
+                observe(event)
+    finally:
+        client.close()
+else:
+    async def main():
+        client = AsyncClient(
+            os.environ["GEARBOX_URL"], os.environ["GEARBOX_KEY_STREAM"], transport=AsyncLog()
+        )
+        try:
+            async with client.stream_call(request) as stream:
+                async for event in stream:
+                    observe(event)
+        finally:
+            await client.close()
+
+    asyncio.run(main())
+"""
+
+
+def spawn_stream_child(mode: str, mark: str, log_path: Path) -> str:
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _STREAM_CHILD_SCRIPT, mode, mark, str(log_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        assert proc.stdout is not None
+        deadline = time.monotonic() + 20.0
+        line = ""
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([proc.stdout], [], [], 0.2)
+            if not ready:
+                continue
+            line = proc.stdout.readline()
+            if not line:
+                break
+            if line.startswith("READY "):
+                break
+        if not line.startswith("READY "):
+            proc.kill()
+            _, stderr = proc.communicate(timeout=10)
+            raise AssertionError(f"child process never reported READY: {stderr}")
+        call_id = line.strip().split()[1]
+        proc.kill()
+        proc.wait(timeout=10)
+        return call_id
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
 
 
 def invalid_request() -> CallRequest:

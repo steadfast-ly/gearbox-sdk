@@ -1,0 +1,8 @@
+{
+  "name": "gearbox-contract-ts",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "eventsource-parser": "3.0.6"
+  }
+}
