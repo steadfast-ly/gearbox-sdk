@@ -1,8 +1,9 @@
 // Command stub is the reference provider stub for the Gearbox contract suite.
 //
-// It serves the OpenAI-compatible surface contract/README.md specifies, so the
-// public repository owns both halves of the live test contract: the scenarios
-// in contract/go and contract/python, and the provider they run against.
+// It serves the OpenAI-compatible and Anthropic-compatible surfaces
+// contract/README.md specifies, so the public repository owns both halves of
+// the live test contract: the scenarios in contract/go and contract/python, and
+// the provider they run against.
 package main
 
 import (
@@ -84,7 +85,10 @@ func envOr(key, fallback string) string {
 // It never carries the Authorization header itself, only its digest.
 type record struct {
 	Index                int               `json:"index"`
+	Route                string            `json:"route"`
+	Stream               bool              `json:"stream"`
 	AuthorizationSHA256  string            `json:"authorization_sha256"`
+	APIKeySHA256         string            `json:"api_key_sha256,omitempty"`
 	Model                string            `json:"model"`
 	LastUserText         string            `json:"last_user_text"`
 	FinalRole            string            `json:"final_role"`
@@ -131,6 +135,9 @@ type server struct {
 	mu    sync.Mutex
 	calls []record
 
+	claimMu sync.Mutex
+	claimed map[string]bool
+
 	holdMu      sync.Mutex
 	released    map[string]bool
 	holdChanged chan struct{}
@@ -141,6 +148,7 @@ func newServer(slowDelay time.Duration) *server {
 	return &server{
 		slowDelay:   slowDelay,
 		now:         time.Now,
+		claimed:     map[string]bool{},
 		released:    map[string]bool{},
 		holdChanged: make(chan struct{}),
 		holdCeiling: defaultHoldCeiling,
@@ -150,6 +158,7 @@ func newServer(slowDelay time.Duration) *server {
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/chat/completions", s.handleChat)
+	mux.HandleFunc("/v1/messages", s.handleMessages)
 	mux.HandleFunc("/calls", s.handleCalls)
 	mux.HandleFunc("/release", s.handleRelease)
 	mux.HandleFunc("/healthz", s.handleHealth)
@@ -286,6 +295,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	recorded := record{
+		Route:                "/v1/chat/completions",
 		AuthorizationSHA256:  sha256Hex(r.Header.Get("Authorization")),
 		Model:                req.Model,
 		LastUserText:         lastUser.text,
@@ -722,4 +732,11 @@ func toolNames(tools []chatTool) []string {
 func sha256Hex(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
+}
+
+func apiKeyDigest(value string) string {
+	if value == "" {
+		return ""
+	}
+	return sha256Hex(value)
 }
