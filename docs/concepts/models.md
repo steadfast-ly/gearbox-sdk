@@ -61,7 +61,7 @@ providers or prices.
 
 ## Where to go next
 
-- [Sync and async](delivery.md) — waiting is a normal part of fallback.
+- [Sync, async and stream](delivery.md) — waiting is a normal part of fallback.
 - [Costs, usage and caps](costs.md) — a fallback Rung is priced from the
   Call's snapshot.
 - [Images and documents](media.md) — media capability skips and placement.

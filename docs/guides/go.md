@@ -3,7 +3,7 @@
 The Go client is the package `github.com/steadfast-ly/gearbox-sdk/gearbox`. It
 is built from the vendored [contract](../reference/spec.md) and adds the parts
 the contract cannot express: idempotency keys, supplied-credential attachment,
-open enums, sync/async handling and Session cancel. It covers the Caller
+open enums, sync/async/stream handling and Session cancel. It covers the Caller
 surface: Calls, Sessions, usage, aliases and Caller-scoped credential refresh.
 
 The compiled examples this guide refers to live in
@@ -142,6 +142,91 @@ and return immediately; the Call continues without the client attached.
 delivery := gearbox.CallRequestDeliveryAsync
 req.Delivery = &delivery
 ```
+
+## Stream a Call
+
+`StreamCall` returns `iter.Seq2[StreamEvent, error]` on its own request path:
+it sets `delivery: stream` on a copy of the request, sends `Accept:
+text/event-stream`, yields each `StreamEvent`, and closes the body when the
+iterator ends or the loop `break`s. `event.Decode()` returns the typed event
+for its `type` (or `StreamEventUnknown`). It sends lazily on the first range
+and is single use. A generated key is exposed only on a `*StreamError`, so
+pass `WithIdempotencyKey` to recover by key after a crash or a successful
+stream. Every yielded
+error is a `*StreamError` carrying `IdempotencyKey`, `CallID` and `Cursor`;
+`errors.Is` matches the sentinel errors (`ErrStreamInterrupted`,
+`ErrStreamEventTooLarge`, problem-type sentinels such as `ErrRateLimited`) and
+context errors, and `errors.As` reaches the `*gearbox.StreamError` or a
+problem `*gearbox.Error`.
+
+```go
+text := "Stream this answer."
+key, err := gearbox.NewIdempotencyKey()
+if err != nil {
+	return
+}
+for event, err := range client.StreamCall(ctx, &gearbox.CallRequest{
+	Model: gearbox.Alias("claude"),
+	Messages: []gearbox.Message{{
+		Role:    gearbox.MessageRoleUser,
+		Content: []gearbox.ContentBlock{{Type: gearbox.ContentBlockTypeText, Text: &text}},
+	}},
+}, gearbox.WithIdempotencyKey(key)) {
+	if err != nil {
+		var streamErr *gearbox.StreamError
+		if errors.As(err, &streamErr) {
+			fmt.Fprintf(os.Stderr, "stream interrupted at %q: %v\n", streamErr.Cursor, streamErr.Err)
+		}
+		return
+	}
+	decoded, decodeErr := event.Decode()
+	if decodeErr != nil {
+		return
+	}
+	switch ev := decoded.(type) {
+	case *gearbox.StreamCallStartEvent:
+		fmt.Println(ev.Id)
+	case *gearbox.StreamBlockDeltaEvent:
+		if ev.Delta.Text != nil {
+			fmt.Print(*ev.Delta.Text)
+		}
+	case *gearbox.StreamCallEndEvent:
+		fmt.Println(ev.State, ev.Charge)
+	}
+}
+```
+
+The event type is open: `event.Decode()` returns `StreamEventUnknown` for a
+type this client does not know. Treat streamed output as provisional until a
+successful `call.end`; a `reset` means discard what was shown since the last
+`reset`, and a `gap` means discard that Attempt's provisional state. Reasoning
+is not streamed; it arrives in `call.end.content`. See [Streaming
+Calls](../concepts/streaming.md).
+
+To resume after a drop, re-attach by Call id and cursor with `AttachStream`,
+which sends `GET /v1/calls/{id}/events` and `Last-Event-ID` when the cursor is
+non-empty. The cursor starts at the supplied value and advances only on
+numbered frames. Replaying the POST with the same key and body attaches too.
+
+```go
+for event, err := range client.AttachStream(ctx, "11111111-1111-4111-8111-111111111111", "1.2") {
+	if err != nil {
+		return
+	}
+	decoded, decodeErr := event.Decode()
+	if decodeErr != nil {
+		return
+	}
+	if end, ok := decoded.(*gearbox.StreamCallEndEvent); ok {
+		fmt.Println(end.State, end.Charge)
+	}
+}
+```
+
+Leaving the loop or cancelling the context only detaches: the body closes, no
+`DELETE` is sent, and the Call keeps running. Call `CancelCall` to record a
+cancel intent. `CreateCall` and `Run` refuse `delivery: stream` with
+`ErrStreamDelivery` before choosing a key or sending a request.
 
 ## Thinking and tool choice
 

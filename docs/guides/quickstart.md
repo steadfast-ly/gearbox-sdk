@@ -224,7 +224,7 @@ or matched with `errors.As` (Go).
 - [Other languages (HTTP)](http.md) — the raw flow in curl and TypeScript.
 - [Troubleshooting](troubleshooting.md) — diagnose connection, auth and Call
   failures.
-- [Sync and async](../concepts/delivery.md) and
+- [Sync, async and stream](../concepts/delivery.md) and
   [idempotency](../concepts/idempotency.md) — choose how you wait and retry.
 - [Costs, usage and caps](../concepts/costs.md) — read charges and usage.
 - [Errors and problem types](../concepts/errors.md) — branch on problem types.

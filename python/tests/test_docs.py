@@ -55,10 +55,50 @@ USAGE = {
 }
 
 
+def _stream_body(*, numbered_start: bool = True) -> str:
+    start = {
+        "type": "call.start",
+        "id": CALL_ID,
+        "state": "running",
+        "resolved": {"chain": [], "catalog_revision": "r1", "price_revision": "p1"},
+        "flags": [],
+    }
+    delta = {"type": "block.delta", "index": 0, "delta": {"type": "text", "text": "hello"}}
+    end = {
+        **call_payload(
+            "succeeded",
+            content=[{"type": "text", "text": "hello"}],
+            stop_reason="end_turn",
+            usage=USAGE,
+        ),
+        "type": "call.end",
+    }
+    start_frame = (
+        f"event: call.start\nid: 0.0\ndata: {json.dumps(start)}\n\n"
+        if numbered_start
+        else f"event: call.start\ndata: {json.dumps(start)}\n\n"
+    )
+    return (
+        start_frame
+        + f"event: block.delta\nid: 1.2\ndata: {json.dumps(delta)}\n\n"
+        + f"event: call.end\ndata: {json.dumps(end)}\n\n"
+    )
+
+
+def _sse(content: str) -> httpx.Response:
+    return httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, content=content.encode()
+    )
+
+
 def handler(request: httpx.Request) -> httpx.Response:
     path = request.url.path
+    if request.method == "GET" and path == f"/v1/calls/{CALL_ID}/events":
+        return _sse(_stream_body(numbered_start=False))
     if request.method == "POST" and path == "/v1/calls":
         body = json.loads(request.content)
+        if body.get("delivery") == "stream":
+            return _sse(_stream_body())
         if body.get("session") == "queue-full-demo":
             return problem_response("queue_full", 429, headers={"retry-after": "2"})
         tools = body.get("tools") or []
@@ -753,6 +793,50 @@ def test_private_ca_guide_curl_uses_cacert() -> None:
         assert "authorization" in {name.lower() for name in headers}
 
 
+_NO_STREAMING = re.compile(
+    r"\b(?:no\s+streaming|does\s+not\s+stream|doesn't\s+stream|not\s+stream(?:ing|s|ed)?)\b",
+    re.IGNORECASE,
+)
+_NO_STREAMING_ALLOWED = re.compile(r"\breasoning\s+is\s+not\s+streamed\b", re.IGNORECASE)
+
+
+def _docstring_text(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".py":
+        return text.split('"""', 2)[1] if '"""' in text else ""
+    return "\n".join(line for line in text.splitlines() if line.lstrip().startswith("//"))
+
+
+def test_docs_do_not_claim_no_streaming() -> None:
+    paths: list[Path] = []
+    paths.extend(sorted((ROOT / "docs").rglob("*.md")))
+    paths.extend(sorted((ROOT / "skills").rglob("*.md")))
+    paths.extend(
+        ROOT / name
+        for name in ("README.md", "python/README.md", "api/README.md", "contract/README.md")
+    )
+    paths.extend(
+        sorted(p for p in (ROOT / "gearbox").glob("*.go") if not p.name.endswith("_test.go"))
+    )
+    paths.extend(
+        sorted(
+            p for p in (ROOT / "python" / "src" / "gearbox").rglob("*.py") if "_gen" not in p.parts
+        )
+    )
+    failures: list[str] = []
+    for path in paths:
+        if path.suffix in {".go", ".py"}:
+            text = _docstring_text(path)
+        else:
+            text = path.read_text(encoding="utf-8")
+        scrubbed = _NO_STREAMING_ALLOWED.sub("", text)
+        match = _NO_STREAMING.search(scrubbed)
+        if match is not None:
+            line = text[: match.start()].count("\n") + 1
+            failures.append(f"{path.relative_to(ROOT)}:{line}: {match.group(0)!r}")
+    assert not failures, "docs still claim streaming is absent:\n" + "\n".join(failures)
+
+
 def _load_spec() -> dict[str, object]:
     with (ROOT / "api" / "openapi.yaml").open(encoding="utf-8") as handle:
         return yaml.safe_load(handle)
@@ -1264,12 +1348,64 @@ def test_http_guide_typescript_streams_to_call_end(tmp_path: Path) -> None:
         },
     )
     assert completed.returncode == 0, completed.stderr
-    assert "hello" in completed.stdout
-    assert f"call id: {CALL_ID}" in completed.stdout
-    assert "call.end: succeeded" in completed.stdout
+    assert completed.stdout == "hello\ncall.end: succeeded (charge 0 micro-USD)\n"
+    assert f"call id: {CALL_ID}" in completed.stderr
     assert len(requests) == 1
     assert requests[0]["headers"]["authorization"] == "Bearer test-key"
     assert requests[0]["headers"]["idempotency-key"] == "stream-key"
+
+
+@pytest.mark.parametrize(
+    ("event_type", "payload"),
+    [
+        ("reset", {"attempt": 2, "purpose": "initial", "rung": 0}),
+        ("gap", {"reason": "relay_stopped", "attempt": 1}),
+    ],
+)
+def test_http_guide_typescript_stream_discards_provisional(
+    tmp_path: Path, event_type: str, payload: dict[str, object]
+) -> None:
+    start = {
+        "type": "call.start",
+        "id": CALL_ID,
+        "state": "running",
+        "resolved": {"chain": [], "catalog_revision": "r1", "price_revision": "p1"},
+        "flags": [],
+    }
+    discarded = {
+        "type": "block.delta",
+        "index": 0,
+        "delta": {"type": "text", "text": "discarded "},
+    }
+    kept = {"type": "block.delta", "index": 0, "delta": {"type": "text", "text": "kept"}}
+    marker_event = {"type": event_type, **payload}
+    end = {
+        **call_payload("succeeded", content=[{"type": "text", "text": "kept"}]),
+        "type": "call.end",
+    }
+    stream_body = (
+        f"event: call.start\nid: 0.0\ndata: {json.dumps(start)}\n\n"
+        f"event: block.delta\nid: 1.1\ndata: {json.dumps(discarded)}\n\n"
+        f"event: {event_type}\ndata: {json.dumps(marker_event)}\n\n"
+        f"event: block.delta\nid: 2.1\ndata: {json.dumps(kept)}\n\n"
+        f"event: call.end\ndata: {json.dumps(end)}\n\n"
+    )
+
+    def respond(
+        method: str, path: str, headers: dict[str, str], request_body: bytes
+    ) -> ResponseTuple:
+        return _sse_response(stream_body)
+
+    completed, requests = _run_ts_program(
+        tmp_path,
+        respond,
+        {"GBX_DELIVERY": "stream", "GBX_IDEMPOTENCY_KEY": "stream-key"},
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "kept\ncall.end: succeeded (charge 0 micro-USD)\n"
+    assert f"{event_type}: attempt " in completed.stderr
+    assert f"call id: {CALL_ID}" in completed.stderr
+    assert len(requests) == 1
 
 
 def test_http_guide_typescript_stream_without_call_end_fails(tmp_path: Path) -> None:
@@ -1290,6 +1426,37 @@ def test_http_guide_typescript_stream_without_call_end_fails(tmp_path: Path) -> 
     completed, requests = _run_ts_program(tmp_path, respond, {"GBX_DELIVERY": "stream"})
     assert completed.returncode != 0
     assert "call.end" in completed.stderr
+    assert len(requests) == 1
+
+
+def test_http_guide_typescript_stream_unknown_event_name_wins(tmp_path: Path) -> None:
+    start = {
+        "type": "call.start",
+        "id": CALL_ID,
+        "state": "running",
+        "resolved": {"chain": [], "catalog_revision": "r1", "price_revision": "p1"},
+        "flags": [],
+    }
+    unknown_end = {
+        **call_payload("succeeded", content=[{"type": "text", "text": "must not end"}]),
+        "type": "call.end",
+    }
+    stream_body = (
+        f"event: call.start\nid: 0.0\ndata: {json.dumps(start)}\n\n"
+        f"event: x\ndata: {json.dumps(unknown_end)}\n\n"
+    )
+
+    def respond(
+        method: str, path: str, headers: dict[str, str], request_body: bytes
+    ) -> ResponseTuple:
+        return _sse_response(stream_body)
+
+    completed, requests = _run_ts_program(tmp_path, respond, {"GBX_DELIVERY": "stream"})
+    assert completed.returncode != 0, (
+        "unknown event: x with data type call.end must not terminate the stream"
+    )
+    assert "the stream ended before call.end" in completed.stderr
+    assert "call.end:" not in completed.stdout
     assert len(requests) == 1
 
 

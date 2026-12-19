@@ -203,6 +203,65 @@ than the default does not time out while the server is still waiting.
 including after polling a `202` or following a failed sync wait. `create_call`
 reports the create request's own `200` or `202`.
 
+## Stream a Call
+
+`stream_call` returns a context manager that sends the request at `__enter__`
+with `delivery: stream` and yields typed events. `stream.result` is the
+`StreamCallEndEvent` (a `Call`); it raises `RuntimeError` before `call.end`.
+`stream.idempotency_key` is chosen before any network call, `stream.call_id`
+arrives at `call.start`, and `stream.cursor` advances only on numbered frames.
+An unknown event type is yielded as `StreamEventUnknown(id, type, data)`.
+Iteration yields the typed union `StreamEventModel`; Go's `StreamEvent` is the
+raw frame.
+Leaving the block closes the body and only detaches: no `DELETE` is sent and
+the Call keeps running. The sync `stream.abort()` closes the stream and
+unblocks a read in another thread; `AsyncCallStream` has no `abort()` and uses
+`await stream.aclose()` or task cancellation instead. A blocked read on an
+aborted stream, or any read on a closed one, raises
+`RuntimeError("stream is closed")` carrying the stream's `idempotency_key`,
+`call_id` and `cursor`, not `StreamInterruptedError`.
+
+Both `stream_call` and `attach_stream`, on the sync and async clients, take
+`deadline_at`: an absolute `time.monotonic()` instant that bounds opening the
+stream (connect, write and response headers). The body read keeps the
+45-second idle bound; `deadline_at` does not shorten it or bound the whole
+stream. For a total deadline use `abort()` (sync) or `asyncio.timeout` with
+`aclose()` (async). `None` means no deadline.
+
+```python
+with client.stream_call(request) as stream:
+    for event in stream:
+        if event.type == "block.delta" and event.delta.text is not None:
+            print(event.delta.text, end="")
+    call_id = stream.call_id
+    print(stream.result.state, stream.cursor)
+```
+
+To resume after a drop, re-attach by Call id with the last cursor (or replay
+the POST with the same idempotency key and body). `after` initialises the
+cursor; a resume's `call.start` is unnumbered, so the cursor does not move
+until a numbered frame arrives.
+
+```python
+with client.attach_stream(call_id, after="1.2") as stream:
+    for event in stream:
+        if event.type == "call.end":
+            print(stream.result.state, stream.result.charge)
+```
+
+Stream errors carry `idempotency_key`, `call_id` and `cursor`. An EOF before
+`call.end` or `call.detached`, an idle timeout or a connection reset raises
+`StreamInterruptedError` (a `TransportError`) with those fields; so does a
+read timeout or reset while waiting for the response headers. The clients
+never retry a stream themselves; a `429` on attach raises the rate-limit error
+with `retry_after`. `create_call` and `run` refuse `delivery: stream` with
+`ValueError("delivery 'stream' needs stream_call")` before choosing a key or
+sending a request. `AsyncClient` has the same `stream_call` and `attach_stream`
+(including `deadline_at`) with `async with`; its stream has `aclose()`, not
+`abort()`. See
+[Streaming Calls](../concepts/streaming.md) for the event vocabulary, `reset`,
+`gap`, degraded Rungs and `DELETE` as the cancel.
+
 ## List, usage, aliases and sessions
 
 ```python
@@ -340,8 +399,14 @@ replays the create with the same idempotency key, and both then send a
 best-effort `cancel_call`. The synchronous client is polled without blocking the
 event loop, so cancellation reaches it too.
 
-Streaming is not part of Gearbox v1. `GearboxModel.request_stream` raises
-`NotImplementedError` with that explanation rather than pretending to stream.
+`GearboxModel.request_stream` is buffered: it opens a `stream_call` (delivery
+`stream`; a non-streaming Rung relays whole blocks marked `degraded_rung`),
+re-attaches with the cursor after `call.detached` or an interrupted stream, and
+yields the terminal answer as one completed response after `call.end`. Usage is
+counted once. Live replacement on every `reset` waits on pydantic-ai 2.79's
+one-replacement-response limit (pydantic/pydantic-ai#4140), so the adapter
+buffers rather than emitting provisional text. See [Streaming
+Calls](../concepts/streaming.md).
 
 ### Images and documents
 

@@ -15,8 +15,8 @@ Add this to the repository or project the agent works in:
 ```markdown
 ## Gearbox
 
-Gearbox is an LLM gateway with a native `/v1` API; there is no streaming and
-no OpenAI- or Anthropic-compatible endpoint.
+Gearbox is an LLM gateway with a native `/v1` API, including SSE streaming
+(`delivery: "stream"`); there is no OpenAI- or Anthropic-compatible endpoint.
 
 - Docs: https://steadfast-ly.github.io/gearbox-sdk/
 - Skill: https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md
@@ -47,12 +47,20 @@ Rules that are not negotiable:
    `AudioUrl`, `VideoUrl`, `UploadedFile`, audio/video `BinaryContent` and
    text-like `BinaryContent` outside the nine document types with
    `NotImplementedError`.
+5. Stream Calls with `delivery: "stream"` through `StreamCall` / `stream_call`;
+   the JSON methods refuse it. Closing a stream only detaches (no `DELETE`):
+   re-attach by cursor (`AttachStream` / `attach_stream`) or replay the POST
+   with the same idempotency key. In pydantic-ai, `GearboxModel.request_stream`
+   is buffered: it yields the terminal answer after `call.end` (pydantic-ai
+   2.79, #4140).
 ```
 
 The media rules above are documented in [Images and
 documents](../concepts/media.md) and, for the S3 allowlist and permissions,
-[S3 media sources](../operators/media-sources.md). The Python guide's
-pydantic-ai section shows `BinaryContent` in prompts and tool returns.
+[S3 media sources](../operators/media-sources.md). Streaming, reset/gap and
+cancel semantics are in [Streaming Calls](../concepts/streaming.md). The Python
+guide's pydantic-ai section shows `BinaryContent` in prompts and tool returns
+and describes buffered streaming.
 
 ## Install the skill
 

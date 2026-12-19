@@ -567,16 +567,20 @@ func TestReferenceUsesPublicLanguage(t *testing.T) {
 		regexp.MustCompile(`slice \d`),
 		regexp.MustCompile(`GEARBOX_`),
 	}
+	// The streaming operator switch is public; other GEARBOX_ names are internal.
+	public := func(text string) string {
+		return strings.ReplaceAll(text, "GEARBOX_ENABLE_STREAMING", "")
+	}
 	for name, page := range generatePages(t) {
 		for _, pattern := range forbidden {
-			if pattern.MatchString(page) {
+			if pattern.MatchString(public(page)) {
 				t.Errorf("%s contains %q", name, pattern.String())
 			}
 		}
 	}
 	for name, page := range generateProblemPages(t) {
 		for _, pattern := range forbidden {
-			if pattern.MatchString(page) {
+			if pattern.MatchString(public(page)) {
 				t.Errorf("problems/%s contains %q", name, pattern.String())
 			}
 		}
@@ -586,7 +590,7 @@ func TestReferenceUsesPublicLanguage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pattern := range forbidden {
-		if pattern.Match(registry) {
+		if pattern.MatchString(public(string(registry))) {
 			t.Errorf("tools/docsgen/problems.yaml contains %q", pattern.String())
 		}
 	}
@@ -602,7 +606,7 @@ func TestReferenceUsesPublicLanguage(t *testing.T) {
 			return err
 		}
 		for _, pattern := range forbidden {
-			if pattern.Match(data) {
+			if pattern.MatchString(public(string(data))) {
 				relative, _ := filepath.Rel(docsRoot, filePath)
 				t.Errorf("%s contains %q", relative, pattern.String())
 			}
