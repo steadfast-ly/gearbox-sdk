@@ -1,0 +1,78 @@
+openapi: 3.1.0
+info:
+  title: t
+  version: "1"
+paths:
+  /v1/calls/{id}:
+    get:
+      operationId: getCall
+      responses:
+        "200":
+          description: The Call.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamCallEndEvent'
+  /v1/calls/outer:
+    get:
+      operationId: getOuter
+      responses:
+        "200":
+          description: The Outer.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Outer'
+components:
+  schemas:
+    Call:
+      type: object
+      required: [id, state]
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+          x-open-enum: [accepted, running]
+    StreamCallEndEvent:
+      description: The final event.
+      allOf:
+        - $ref: '#/components/schemas/Call'
+        - type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              enum: [call.end]
+    Base:
+      type: object
+      required: [base]
+      properties:
+        base:
+          type: string
+    Middle:
+      type: object
+      required: [middle]
+      properties:
+        middle:
+          type: string
+      allOf:
+        - $ref: '#/components/schemas/Base'
+        - type: object
+          required: [inner]
+          properties:
+            inner:
+              type: string
+    Outer:
+      type: object
+      required: [own]
+      properties:
+        own:
+          type: string
+      allOf:
+        - $ref: '#/components/schemas/Middle'
+        - type: object
+          required: [extra]
+          properties:
+            extra:
+              type: string

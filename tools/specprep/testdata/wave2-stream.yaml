@@ -1,0 +1,1269 @@
+openapi: 3.1.0
+info:
+  title: Gearbox API
+  version: 0.1.0
+paths:
+  /v1/calls:
+    get:
+      operationId: listCalls
+      summary: List Calls.
+      description: 'The Caller''s Calls in one bounded time range, newest first, filtered by
+
+        time, Alias or Selector, state and tag. Metadata only: content is never
+
+        returned here, whatever the Call''s state, and a result is fetched by
+
+        Call id.
+
+
+        The page is keyset-paginated on `(created_at, id)`: `next` is an opaque
+
+        cursor, and a Call accepted while a client pages is never returned
+
+        twice. The range defaults to the last 30 days and may not exceed 90.
+
+
+        Reading another Caller''s Calls needs a metadata grant in config: name
+
+        it in `caller`, and the response carries `principal` and personal tag
+
+        values as Instance-HMAC pseudonyms. A grant read with
+
+        a `tag` filter leaves out the Calls that pinned that key as personal, so
+
+        a pseudonym copied from a grant row never matches. A Caller with no
+
+        grant for the named Caller is `403 forbidden`, whether or not that
+
+        Caller exists.
+
+        '
+      parameters:
+      - name: caller
+        in: query
+        required: false
+        description: 'The Caller whose Calls to list. Omitted means the caller''s own; any
+
+          other value needs a grant.
+
+          '
+        schema:
+          type: string
+      - name: from
+        in: query
+        required: false
+        description: The inclusive lower bound, RFC 3339. Defaults to 30 days before `to`.
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        required: false
+        description: The exclusive upper bound, RFC 3339. Defaults to now.
+        schema:
+          type: string
+          format: date-time
+      - name: alias
+        in: query
+        required: false
+        description: The Alias the Call was accepted with. Mutually exclusive with the Selector fields.
+        schema:
+          type: string
+      - name: family
+        in: query
+        required: false
+        description: The Selector's family. A Selector filter needs a family.
+        schema:
+          type: string
+      - name: version
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: provider
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: state
+        in: query
+        required: false
+        description: 'One Call state. OPEN: an unknown value matches nothing rather than
+
+          being refused.
+
+          '
+        schema:
+          type: string
+          x-open-enum:
+          - accepted
+          - running
+          - waiting
+          - succeeded
+          - failed
+          - cancelled
+      - name: tag
+        in: query
+        required: false
+        description: 'A `key=value` tag the Call must carry. Repeat for several. On the
+
+          caller''s own Calls a pseudonymised personal tag matches only its
+
+          pseudonym; a grant read with a tag filter leaves out the Calls that
+
+          pinned that key as personal.
+
+          '
+        style: form
+        explode: true
+        schema:
+          type: array
+          items:
+            type: string
+      - name: cursor
+        in: query
+        required: false
+        description: The `next` cursor of the previous page.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        description: The page size. Defaults to 50; a value above 200 is refused.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+      responses:
+        '200':
+          description: One page of the Caller's Calls.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  schemas:
+    MediaSource:
+      type: object
+      additionalProperties: false
+      required:
+      - type
+      - media_type
+      description: 'Media payload source for an `image` or `document` block. Unknown members
+
+        are refused with `400 request_invalid`.
+
+        '
+      properties:
+        type:
+          type: string
+          description: 'Source transport kind: `base64` for inline bytes or `s3` for an
+
+            allowlisted S3 object. OPEN: clients pass unknown values through.
+
+            '
+          x-open-enum:
+          - base64
+          - s3
+        media_type:
+          type: string
+          description: 'IANA media type of the image or document payload. Supported types
+
+            are declared per Deployment; unsupported types are refused with
+
+            `400 unsupported`.
+
+            '
+        data:
+          type: string
+          description: 'Standard padded base64-encoded bytes without whitespace or a
+
+            data-URI prefix. Required when `type` is `base64`; refused when
+
+            `type` is `s3`.
+
+            '
+        uri:
+          type: string
+          description: 'S3 object URI (`s3://bucket/prefix/key`) under one of the Caller''s
+
+            allowlisted bucket/prefix entries. Required when `type` is `s3`;
+
+            refused when `type` is `base64`.
+
+            '
+        version_id:
+          type: string
+          description: 'Optional S3 object version identifier on `type: s3` requests. Echoed
+
+            with the resolved object version on stored-content reads; refused
+
+            when `type` is `base64`.
+
+            '
+        sha256:
+          type: string
+          description: 'Lowercase hex SHA-256 digest of the accepted bytes, present on
+
+            `type: s3` blocks in stored-content reads. Refused on request input
+
+            with `400 request_invalid`.
+
+            '
+    Call:
+      type: object
+      description: 'The Call''s metadata. A replay re-renders it from the Call row and its
+
+        sealed response, so it is the Call''s current state rather than the
+
+        accept-time body.
+
+        '
+      required:
+      - id
+      - state
+      - charge
+      - ambiguous
+      - flags
+      - resolved
+      - attempts
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          description: 'One of `accepted`, `running`, `waiting`, `succeeded`, `failed`,
+
+            `cancelled`. OPEN: a client passes an unknown value through.
+
+            '
+          x-open-enum:
+          - accepted
+          - running
+          - waiting
+          - succeeded
+          - failed
+          - cancelled
+        delivery:
+          type: string
+          description: 'How the Call was accepted: `sync`, `async`, or `stream`. OPEN: a
+
+            client passes an unknown value through.
+
+            '
+          x-open-enum:
+          - sync
+          - async
+          - stream
+        charge:
+          type: integer
+          minimum: 0
+          description: Micro-USD charged so far.
+        ambiguous:
+          type: boolean
+        flags:
+          type: array
+          description: 'What the Call degraded. `degraded_rung` marks a capability skip of
+
+            the Rung that would have been dispatched first, a Rung that ran
+
+            unstreamed for a `delivery: stream` Call, or a supplied
+
+            credential''s rejection that fell the Call over;
+
+            `cost_over_reservation` marks an Attempt that charged more than its
+
+            reservation; `cost_unpriced` marks an Attempt whose charge is an
+
+            estimate (the Attempt''s `cost_flags` name the reason);
+
+            `cost_divergence` marks a charge Gearbox computed that differs from
+
+            the provider''s reported cost beyond tolerance; `context_promoted`
+
+            marks a prompt the Caller''s opt-in moved to a larger-context Rung;
+
+            `identity_unverified` marks a Call dispatched on a supplied
+
+            credential whose identity no source could establish.
+
+            OPEN: values are added, never removed.
+
+            '
+          items:
+            type: string
+            x-open-enum:
+            - degraded_rung
+            - cost_over_reservation
+            - cost_unpriced
+            - cost_divergence
+            - context_promoted
+            - identity_unverified
+        resolved:
+          $ref: '#/components/schemas/Resolved'
+        attempts:
+          type: array
+          description: One entry per dispatched Attempt. Empty until an Attempt has run.
+          items:
+            $ref: '#/components/schemas/Attempt'
+        validity:
+          $ref: '#/components/schemas/Validity'
+        error:
+          description: 'A failed Call''s embedded problem. Its `type` is the failure code
+
+            the Call ended on, e.g. `identity_mismatch` when a supplied
+
+            credential''s verified identity
+
+            lies outside the Caller''s declared organisation identities, or
+
+            `unsupported_by_worker` when a worker cannot run the stored
+
+            request a later wave wrote. The `detail` is prose; for
+
+            `unsupported_by_worker` it names the reason class
+
+            (`unknown_member`, `delivery`, or `block_kind`), a set that is
+
+            open: clients must tolerate new classes. The Call ends
+
+            `ambiguous` instead when an earlier Attempt may have executed.
+
+            For `identity_mismatch`, the detail names the
+
+            credential fingerprint, never the foreign identity.
+
+            '
+          $ref: '#/components/schemas/Problem'
+        content:
+          type: array
+          description: 'A succeeded Call''s answer, while the sealed response is inside the
+
+            Replay window. A list, a Session read, a DELETE and a webhook
+
+            payload never carry it.
+
+            '
+          items:
+            $ref: '#/components/schemas/ResponseBlock'
+        request:
+          description: 'The stored request in Gearbox''s internal shape
+
+            (`model_request.Messages[].Blocks[]`), returned only on the content
+
+            path (`?content=true`). An `image` or `document` block keeps its
+
+            accepted members: a `base64` source keeps the Caller''s `Data` as
+
+            accepted, while an `s3` source is shown as the reference member
+
+            `source` (`{"type":"s3","media_type":"...","uri":"...","version_id":"...","sha256":"..."}`,
+
+            only the non-empty fields) and never the fetched bytes. Unknown or
+
+            wrong-typed members are dropped; a block carrying one becomes a
+
+            placeholder object with `Kind` (the original kind string, or
+
+            `unknown`), `Placeholder: true`, and the string members `MediaType`,
+
+            `SHA256`, `S3URI` and `S3VersionID` when the stored block carried
+
+            them; a placeholder never carries inline data. It never appears on a
+
+            metadata read. Absent when `request_unavailable` is true.
+
+            '
+          additionalProperties: true
+        request_unavailable:
+          type: boolean
+          description: 'The Call''s stored request was present but could not be parsed or
+
+            had no locatable model_request, so it is withheld: the metadata is
+
+            answered without `request`. Content reads only.
+
+            '
+        caller:
+          type: string
+          description: The Caller that sent the Call. Present on the list and the single read.
+        session:
+          type: string
+          description: The Session the Call belongs to, when it named one.
+        principal:
+          type: string
+          description: 'The end-user identifier the Caller recorded. A grant read replaces
+
+            it with an Instance-HMAC pseudonym.
+
+            '
+        tags:
+          type: object
+          additionalProperties:
+            type: string
+          description: 'The tags the Caller attached. A grant read replaces the values of
+
+            the keys the Caller marked personal with Instance-HMAC pseudonyms.
+
+            '
+        created_at:
+          type: string
+          format: date-time
+          description: When the Call was accepted. The list's ordering key.
+        output:
+          description: "The validated JSON answer when the Call sent an `output_schema` or a\nforced client\
+            \ tool: the candidate after local repair, as the\nCaller's original schema accepts it. It\
+            \ is\nwhatever JSON value that schema allows \u2014 an object, an array or a\nscalar \u2014\
+            \ so it is deliberately unconstrained here. Content, so it\nappears only on a content path.\n"
+          additionalProperties: true
+        fragments:
+          $ref: '#/components/schemas/Fragments'
+        stop_reason:
+          type: string
+          description: 'Why generation stopped: `end_turn`, `tool_use`, `max_tokens`,
+
+            `context_window_exceeded` (the input left no room for the answer, so
+
+            it is truncated without the larger-budget retry), `stop_sequence`,
+
+            `content_filter`, `other`. OPEN. Only present on a content path: the
+
+            operator metadata read (`GET /v1/operator/calls/{id}` without
+
+            `?content=true`) never carries it.
+
+            '
+          x-open-enum:
+          - end_turn
+          - tool_use
+          - max_tokens
+          - context_window_exceeded
+          - stop_sequence
+          - content_filter
+          - other
+        usage:
+          $ref: '#/components/schemas/Usage'
+        result_expired:
+          type: boolean
+          description: 'The Call succeeded but its sealed response outlived the Replay
+
+            window: the metadata is answered and the result never comes back.
+
+            '
+    Attempt:
+      type: object
+      description: One dispatch of a Call to one model.
+      required:
+      - number
+      - purpose
+      - rung
+      - deployment
+      - state
+      - charge
+      properties:
+        number:
+          type: integer
+          minimum: 1
+        purpose:
+          type: string
+          description: '`initial`, `repair`, `re_ask`, `downgrade`, `truncation`. OPEN.
+
+            '
+          x-open-enum:
+          - initial
+          - repair
+          - re_ask
+          - downgrade
+          - truncation
+        rung:
+          type: integer
+          minimum: 0
+          description: The Rung's position in `resolved.chain`.
+        deployment:
+          type: string
+        state:
+          type: string
+          description: '`in_flight` until the outcome checkpoint, then `succeeded` or
+
+            `failed`. OPEN.
+
+            '
+          x-open-enum:
+          - in_flight
+          - succeeded
+          - failed
+        outcome:
+          type: string
+          description: 'The transport outcome class the Attempt settled on. OPEN: a client
+
+            passes an unknown value through.
+
+            '
+          x-open-enum:
+          - ambiguous
+          - provider_error
+          - not_executed
+          - cancelled
+          - quota_exhausted
+          - request_error
+        service_tier:
+          type: string
+          description: The service tier the provider reported, absent when it reported none.
+        usage:
+          $ref: '#/components/schemas/Usage'
+        charge:
+          type: integer
+          minimum: 0
+          description: Micro-USD this Attempt was charged.
+        cost_flags:
+          type: array
+          description: 'Why this Attempt''s charge is what it is. `cost_unpriced` carries the
+
+            closed reason after a colon: `no_usage` (nothing was reported, or the
+
+            report named a negative count, so the reservation stands), `no_tier`
+
+            (the reported service tier has no price row, so the charge is the
+
+            ceiling over the Deployment''s dearest row) and `unplaceable_usage`
+
+            (the usage was priced at the row''s ceiling). A bare `cost_unpriced`
+
+            is the value a release before the reasons wrote: read it as the
+
+            reason not recorded, which is also why it stays in the set.
+
+            `cost_over_reservation` marks a charge above the worst case reserved
+
+            for the Attempt and `cost_divergence` a gap against the provider''s
+
+            reported cost. `cost_unbilled` marks an Attempt that cost nothing by
+
+            rule. OPEN: values are added, never removed.
+
+            '
+          items:
+            type: string
+            x-open-enum:
+            - cost_unpriced
+            - cost_unpriced:no_usage
+            - cost_unpriced:no_tier
+            - cost_unpriced:unplaceable_usage
+            - cost_over_reservation
+            - cost_divergence
+            - cost_unbilled
+        latency_ms:
+          type: integer
+          minimum: 0
+        error_class:
+          type: string
+          description: The outcome class a failed Attempt ended on. OPEN.
+        stop_reason:
+          type: string
+          description: Why this Attempt's generation stopped. OPEN.
+        credential_source:
+          type: string
+          description: 'Where the dispatched credential came from: a supplied Call
+
+            credential, the Caller-scoped refreshed one, or an instance
+
+            credential. OPEN.
+
+            '
+          x-open-enum:
+          - supplied_call
+          - supplied_caller
+          - instance
+    DroppedBlock:
+      type: object
+      description: 'One block the classification dropped and kept as content.
+
+        '
+      required:
+      - kind
+      properties:
+        kind:
+          type: string
+          description: The dropped block's kind. OPEN.
+          x-open-enum:
+          - text
+          - tool_use
+        text:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        input:
+          description: The dropped call's arguments, as JSON.
+          additionalProperties: true
+    RungValidity:
+      type: object
+      description: 'One Rung''s schema Verdict: the mode it can serve, the transforms applied
+
+        to its carrier (`dropped_keywords`) and the limits it hit
+
+        (`limits_hit`).
+
+        '
+      required:
+      - rung
+      - deployment
+      - mode
+      properties:
+        rung:
+          type: integer
+          minimum: 0
+          description: The Rung's position in `resolved.chain`.
+        deployment:
+          type: string
+        mode:
+          type: string
+          description: 'How this Rung carries the Call''s schema: `native` structured output,
+
+            the plain `gearbox_final_result` tool (`plain_tool`), the schema in
+
+            the `prompted` text, or a forced client tool (`forced_tool`). OPEN.
+
+            '
+          x-open-enum:
+          - native
+          - plain_tool
+          - prompted
+          - forced_tool
+        dropped_keywords:
+          type: array
+          description: 'Every transform the Rung''s carrier applied: a constraint it strips
+
+            or rewrites, and a rewrite it needed. Sorted; absent when it applied
+
+            none.
+
+            '
+          items:
+            type: string
+        limits_hit:
+          type: array
+          description: 'The Rung''s limits the strict bundle reached or crossed. Sorted;
+
+            absent when it crossed none. A Bedrock rewrite that keeps the
+
+            schema native is recorded as `bedrock_optional_rewrite`.
+
+            '
+          items:
+            type: string
+        used_mode:
+          type: string
+          description: 'The mode an Attempt on this Rung actually dispatched under, which a
+
+            provider''s recorded "schema too complex" refusal lowers past the
+
+            accepted one. Absent until an Attempt has dispatched on the Rung.
+
+            '
+          x-open-enum:
+          - native
+          - plain_tool
+          - prompted
+          - forced_tool
+        rewrite_optional:
+          type: boolean
+          description: 'The optional -> required + nullable rewrite ran on this Rung''s
+
+            carrier, so Gearbox drops exactly the nulls it introduced before
+
+            validating the answer against the Caller''s original schema.
+
+            '
+    ResponseBlock:
+      type: object
+      required:
+      - type
+      description: 'One block of a succeeded Call''s answer, in the request''s block
+
+        vocabulary. Only the members the block''s type uses are present.
+
+        '
+      properties:
+        type:
+          type: string
+          description: '`text`, `tool_use`, `tool_result`, `thinking`,
+
+            `redacted_thinking`. OPEN.
+
+            '
+          x-open-enum:
+          - text
+          - tool_use
+          - tool_result
+          - thinking
+          - redacted_thinking
+        text:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        input:
+          type: object
+        tool_use_id:
+          type: string
+        content:
+          type: string
+        is_error:
+          type: boolean
+        thinking:
+          type: string
+        signature:
+          type: string
+        data:
+          type: string
+    StreamEvent:
+      description: 'One Server-Sent Events payload carried in a `text/event-stream` response
+
+        from `POST /v1/calls` or `GET /v1/calls/{id}/events`. By convention this
+
+        schema describes each SSE frame''s JSON `data:` object: every SSE
+
+        `event:` name is repeated as `type` inside the JSON payload, and
+
+        `: ping` comment lines carry keepalives.
+
+
+        Event `id:` lines mark resume points only: `0.0` on a cursorless
+
+        `call.start`, `<n>.0` on `attempt.start`, and `<n>.<seq>` on block
+
+        events. `reset`, `gap`, `call.state`, `call.end`, `call.detached`, and
+
+        pings carry no `id:` line.
+
+
+        The event vocabulary is OPEN: unknown event types match the fallback
+
+        branch and clients ignore event types and comment lines they do not
+
+        recognise. Streamed blocks stay provisional until `call.end`.
+
+        '
+      oneOf:
+      - $ref: '#/components/schemas/StreamCallStartEvent'
+      - $ref: '#/components/schemas/StreamCallStateEvent'
+      - $ref: '#/components/schemas/StreamAttemptStartEvent'
+      - $ref: '#/components/schemas/StreamResetEvent'
+      - $ref: '#/components/schemas/StreamGapEvent'
+      - $ref: '#/components/schemas/StreamBlockStartEvent'
+      - $ref: '#/components/schemas/StreamBlockDeltaEvent'
+      - $ref: '#/components/schemas/StreamBlockStopEvent'
+      - $ref: '#/components/schemas/StreamCallEndEvent'
+      - $ref: '#/components/schemas/StreamCallDetachedEvent'
+      - type: object
+        description: 'Forward-compatible fallback for future event types added to the open
+
+          stream vocabulary.
+
+          '
+        required:
+        - type
+        properties:
+          type:
+            type: string
+            not:
+              enum:
+              - call.start
+              - call.state
+              - attempt.start
+              - reset
+              - gap
+              - block.start
+              - block.delta
+              - block.stop
+              - call.end
+              - call.detached
+        additionalProperties: true
+    StreamCallStartEvent:
+      type: object
+      description: 'Payload of the initial `call.start` SSE event, always emitted first on a
+
+        stream or re-attach. Carries the `id` a client needs for `DELETE` or
+
+        re-attach. Carries SSE `id: 0.0` only on an attach without a cursor.
+
+        '
+      required:
+      - type
+      - id
+      - state
+      - resolved
+      - flags
+      properties:
+        type:
+          type: string
+          enum:
+          - call.start
+        id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          description: 'The Call''s state when the stream opened. OPEN: a client passes an
+
+            unknown value through.
+
+            '
+          x-open-enum:
+          - accepted
+          - running
+          - waiting
+          - succeeded
+          - failed
+          - cancelled
+        resolved:
+          $ref: '#/components/schemas/Resolved'
+        flags:
+          type: array
+          description: The Call's degradation and billing flags as of stream start. OPEN.
+          items:
+            type: string
+            x-open-enum:
+            - degraded_rung
+            - cost_over_reservation
+            - cost_unpriced
+            - cost_divergence
+            - context_promoted
+            - identity_unverified
+    StreamCallStateEvent:
+      type: object
+      description: 'Payload of the `call.state` SSE event, emitted on every non-terminal
+
+        state transition after `call.start` (for example, when parked on a
+
+        Retry-After between Attempts) and immediately after `call.start` on an
+
+        attach when the Call is not `running`. Carries no SSE `id:` line.
+
+        '
+      required:
+      - type
+      - state
+      properties:
+        type:
+          type: string
+          enum:
+          - call.state
+        state:
+          type: string
+          description: 'The Call''s new state. OPEN: a client passes an unknown value
+
+            through.
+
+            '
+          x-open-enum:
+          - accepted
+          - running
+          - waiting
+          - succeeded
+          - failed
+          - cancelled
+        not_before:
+          type: string
+          format: date-time
+          description: 'Present when `state` is `waiting`: earliest time the next Attempt
+
+            may run.
+
+            '
+    StreamAttemptStartEvent:
+      type: object
+      description: 'Payload of the `attempt.start` SSE event, emitted when an Attempt is
+
+        dispatched (including on retries, repairs, and Rung fallovers). Carries
+
+        SSE `id: <number>.0`.
+
+        '
+      required:
+      - type
+      - number
+      - purpose
+      - rung
+      - deployment
+      properties:
+        type:
+          type: string
+          enum:
+          - attempt.start
+        number:
+          type: integer
+          minimum: 1
+          description: 1-based Attempt number within the Call.
+        purpose:
+          type: string
+          description: '`initial`, `repair`, `re_ask`, `downgrade`, `truncation`. OPEN.
+
+            '
+          x-open-enum:
+          - initial
+          - repair
+          - re_ask
+          - downgrade
+          - truncation
+        rung:
+          type: integer
+          minimum: 0
+          description: 0-based Rung position in the Call's resolved Chain.
+        deployment:
+          type: string
+          description: The Deployment id this Attempt targets.
+    StreamResetEvent:
+      type: object
+      description: 'Payload of the `reset` SSE event, emitted just before a later Attempt''s
+
+        `attempt.start` when the reader has received blocks since the previous
+
+        `reset` (or resumed from a cursor inside a superseded Attempt). Tells
+
+        the client to discard every provisional block shown so far. Carries no
+
+        SSE `id:` line.
+
+        '
+      required:
+      - type
+      - attempt
+      - purpose
+      - rung
+      properties:
+        type:
+          type: string
+          enum:
+          - reset
+        attempt:
+          type: integer
+          minimum: 1
+          description: 1-based Attempt number that supersedes the previous output.
+        purpose:
+          type: string
+          description: '`initial`, `repair`, `re_ask`, `downgrade`, `truncation`. OPEN.
+
+            '
+          x-open-enum:
+          - initial
+          - repair
+          - re_ask
+          - downgrade
+          - truncation
+        rung:
+          type: integer
+          minimum: 0
+          description: 0-based Rung position of the superseding Attempt.
+    StreamGapEvent:
+      type: object
+      description: 'Payload of the `gap` SSE event, emitted when events the reader should
+
+        have received are missing. The client discards provisional state for the
+
+        named Attempt and displays nothing more for it until the next `reset` or
+
+        `call.end`. Carries no SSE `id:` line.
+
+        '
+      required:
+      - type
+      - reason
+      - attempt
+      properties:
+        type:
+          type: string
+          enum:
+          - gap
+        reason:
+          type: string
+          description: 'Why events are missing: `expired`, `unknown_id`, or
+
+            `relay_stopped`. OPEN.
+
+            '
+          x-open-enum:
+          - expired
+          - unknown_id
+          - relay_stopped
+        attempt:
+          type: integer
+          minimum: 0
+          description: The Attempt whose provisional stream has a gap (0 if before Attempt 1).
+    StreamBlockStartEvent:
+      type: object
+      description: 'Payload of the `block.start` SSE event, opening a provisional content
+
+        block within the current Attempt. Carries SSE `id: <attempt>.<seq>`.
+
+        '
+      required:
+      - type
+      - index
+      - block
+      properties:
+        type:
+          type: string
+          enum:
+          - block.start
+        index:
+          type: integer
+          minimum: 0
+          description: 0-based content block index within the Attempt.
+        block:
+          type: object
+          required:
+          - type
+          properties:
+            type:
+              type: string
+              description: '`text`, `tool_use`, `thinking`, `redacted_thinking`. OPEN.
+
+                Reasoning blocks are reserved and not emitted on streams.
+
+                '
+              x-open-enum:
+              - text
+              - tool_use
+              - thinking
+              - redacted_thinking
+            id:
+              type: string
+              description: Tool call id for `tool_use` blocks.
+            name:
+              type: string
+              description: Tool name for `tool_use` blocks.
+    StreamBlockDeltaEvent:
+      type: object
+      description: 'Payload of the `block.delta` SSE event, carrying an incremental
+
+        provisional fragment for an open content block. Carries SSE
+
+        `id: <attempt>.<seq>`.
+
+        '
+      required:
+      - type
+      - index
+      - delta
+      properties:
+        type:
+          type: string
+          enum:
+          - block.delta
+        index:
+          type: integer
+          minimum: 0
+        delta:
+          type: object
+          required:
+          - type
+          properties:
+            type:
+              type: string
+              description: '`text`, `input_json`, `thinking`, `signature`. OPEN. `thinking`
+
+                and `signature` are reserved and not emitted on streams.
+
+                '
+              x-open-enum:
+              - text
+              - input_json
+              - thinking
+              - signature
+            text:
+              type: string
+              description: Incremental text for `text` deltas.
+            partial_json:
+              type: string
+              description: Incremental JSON fragment for `input_json` deltas.
+            thinking:
+              type: string
+              description: Reserved incremental reasoning text for `thinking` deltas.
+            signature:
+              type: string
+              description: Reserved incremental reasoning signature for `signature` deltas.
+    StreamBlockStopEvent:
+      type: object
+      description: 'Payload of the `block.stop` SSE event, closing a provisional content
+
+        block within the current Attempt. Carries SSE `id: <attempt>.<seq>`.
+
+        '
+      required:
+      - type
+      - index
+      properties:
+        type:
+          type: string
+          enum:
+          - block.stop
+        index:
+          type: integer
+          minimum: 0
+    StreamCallEndEvent:
+      description: 'Payload of the final `call.end` SSE event on a terminal Call: the exact
+
+        `Call` body a sync `200` carries (`content`, `output`, `stop_reason`,
+
+        `usage`, `attempts`, `charge`; `error` when `failed`), with `type` set
+
+        to `call.end`. Carries no SSE `id:` line.
+
+        '
+      allOf:
+      - $ref: '#/components/schemas/Call'
+      - type: object
+        required:
+        - type
+        properties:
+          type:
+            type: string
+            enum:
+            - call.end
+    StreamCallDetachedEvent:
+      description: 'Payload of the final `call.detached` SSE event when the stream ends
+
+        before the Call reaches a terminal state (stream window elapsed, replica
+
+        draining, or slow reader detached): the Call''s metadata as it stands,
+
+        with `type` set to `call.detached`. Carries no SSE `id:` line.
+
+        '
+      allOf:
+      - $ref: '#/components/schemas/Call'
+      - type: object
+        required:
+        - type
+        properties:
+          type:
+            type: string
+            enum:
+            - call.detached
+    WebhookEvent:
+      type: object
+      description: 'One terminal Call''s event. `call` is the same metadata
+
+        `GET /v1/calls/{id}` answers, rendered without content.
+
+        '
+      required:
+      - id
+      - schemaVersion
+      - type
+      - caller
+      - occurredAt
+      - call
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Stable across redelivery; deduplicate on it.
+        schemaVersion:
+          type: integer
+          minimum: 1
+          description: Bumped when the payload changes in a way that breaks a decoder.
+        type:
+          type: string
+          description: 'The event. OPEN: a receiver passes an unknown value through.'
+          x-open-enum:
+          - call.succeeded
+          - call.failed
+          - call.cancelled
+        caller:
+          type: string
+          description: The Caller the endpoint belongs to.
+        occurredAt:
+          type: string
+          format: date-time
+          description: When the Call reached its terminal state.
+        call:
+          $ref: '#/components/schemas/Call'
+    ContentRead:
+      type: object
+      description: 'One stored-content read: who read whose Call, which parts and from
+
+        which store, written before any plaintext left.
+
+        '
+      required:
+      - id
+      - call_id
+      - caller
+      - reader
+      - subject
+      - parts
+      - sources
+      - accessed_at
+      properties:
+        id:
+          type: integer
+          format: int64
+        call_id:
+          type: string
+          format: uuid
+        caller:
+          type: string
+          description: The owner Caller whose content was read.
+        reader:
+          type: string
+          description: 'The authenticated identity that read it: a Reader''s Caller identity
+
+            (`<namespace>/<serviceaccount>`) or the console Caller.
+
+            '
+        role:
+          type: string
+          x-open-enum:
+          - viewer
+          - responder
+          - admin
+          description: The operator role; absent for a machine Reader. OPEN.
+        subject:
+          type: string
+          description: The Reader's token subject or the operator's subject.
+        on_behalf_of:
+          type: string
+          description: The On-Behalf-Of header a Reader presented.
+        parts:
+          type: array
+          items:
+            type: string
+            x-open-enum:
+            - request
+            - response
+            - fragments
+        sources:
+          type: array
+          description: 'Aligned with `parts`: the store each part was served from, so a
+
+            mixed read (request from the audit store, response from the
+
+            operational one) is recorded part by part.
+
+            '
+          items:
+            type: string
+            x-open-enum:
+            - operational
+            - audit
+        request_id:
+          type: string
+        accessed_at:
+          type: string
+          format: date-time
