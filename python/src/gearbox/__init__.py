@@ -72,7 +72,6 @@ from gearbox._gen.models import (
     StreamCallStartEvent,
     StreamCallStateEvent,
     StreamDelta,
-    StreamEventUnknown,
     StreamGapEvent,
     StreamGapEventReason,
     StreamResetEvent,
@@ -146,6 +145,7 @@ from gearbox.errors import (
     parse_retry_after,
 )
 from gearbox.openenums import cost_unpriced
+from gearbox.stream import AsyncCallStream, CallStream, StreamEventUnknown
 
 __version__ = version("steadfast-gearbox")
 
@@ -154,6 +154,7 @@ __all__ = [
     "PROBLEM_TYPES",
     "AliasRef",
     "AliasesView",
+    "AsyncCallStream",
     "AsyncClient",
     "AsyncTokenSource",
     "Attempt",
@@ -176,6 +177,7 @@ __all__ = [
     "CallRequestOnDegraded",
     "CallState",
     "CallStopReason",
+    "CallStream",
     "CancelSessionIncompleteError",
     "Capabilities",
     "CapabilityUnavailableError",

@@ -29,6 +29,7 @@ class GearboxError(Exception):
     location: str | None
     retry_after: float | None
     idempotency_key: str | None
+    cursor: str | None
 
     def __init__(
         self,
@@ -53,6 +54,7 @@ class GearboxError(Exception):
         self.location = location
         self.retry_after = retry_after
         self.idempotency_key = None
+        self.cursor = None
         super().__init__(self._message())
 
     def _message(self) -> str:
