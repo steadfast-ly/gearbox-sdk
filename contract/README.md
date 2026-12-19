@@ -37,10 +37,11 @@ The names in it are part of the interface: the suite calls Alias `contract`
 and the bulk Caller's queue depth is one. Stream cases use the interactive
 Caller `contract.stream`, which grants
 the family `stream-stub` and Alias `contract`; `contract-stream-anthropic`
-(`streaming: true`, `base_url` the stub root) and `contract-stream-bedrock`
+(`streaming: true`, `base_url` the stub root), `contract-stream-bedrock`
 (`provider: bedrock`, `base_url` the stub's TLS listener,
-`https://127.0.0.1:8098`, with a `region` and synthetic `account`) are
-selected with a Selector naming `provider`.
+`https://127.0.0.1:8098`, with a `region` and synthetic `account`) and
+`contract-stream-openai` (`provider: openai`, `base_url` the stub's `/v1`
+root) are selected with a Selector naming `provider`.
 
 Environment requirements the fragment cannot satisfy by itself:
 
@@ -128,6 +129,24 @@ a one-element array of the `items` instance, `"stub"` for a string, the
 
 The completion carries `usage` (`prompt_tokens`, `completion_tokens`,
 `total_tokens`), which is what the server meters and prices.
+
+`stream: true` answers `text/event-stream` with `data:` chunks: a role chunk,
+content deltas (or `tool_calls` deltas carrying `index`, `id`,
+`function.name` and argument fragments), a `finish_reason` chunk, a usage chunk
+only when `stream_options.include_usage` is true, and `data: [DONE]`. The
+non-streaming JSON twin answers the same content and usage fixtures. A
+streaming request follows the content rules above with the `STREAM_` markers
+instead of the `HOLD` rule, read from the final message when it is a `user`
+message, as on `/v1/messages`: `STREAM_TOOL` streams one tool call as argument
+fragments;
+`STREAM_ERROR:<id>` emits an OpenAI error chunk with `type: server_error` after
+the first delta (no retry headers); `STREAM_CUT:<id>` closes after the first
+delta with no finish chunk and no `[DONE]`; `STREAM_HOLD:<id>` holds after the
+first delta until `/release?marker=<id>`, request-context done, or the hold
+ceiling; `STREAM_PAUSE_<ms>` pauses before the next delta;
+`STREAM_SILENCE_<s>` sends SSE comment keepalives only before the first chunk.
+`STREAM_ERROR`, `STREAM_CUT` and `STREAM_HOLD` fire once per unique id; the
+others apply every time.
 
 ### `POST /v1/messages`
 
@@ -314,15 +333,16 @@ GEARBOX_BIN=/path/to/gearbox just contract-local
 `scripts/contract-smoke.sh <format>` boots the same stack (the helper also
 writes the Anthropic key, sets `GEARBOX_ENABLE_STREAMING=true` and a raised
 `GEARBOX_RETRY_CALLER_CAP`, and exports `GEARBOX_KEY_STREAM`) and sends one
-streamed Call through the raw HTTP API for that format (`anthropic` or
-`bedrock`), asserting `call.start`, a `block.delta`, `call.end` succeeded, the
-read-back Call and the stub's stream record. The Bedrock smoke supplies a
+streamed Call through the raw HTTP API for that format (`anthropic`, `bedrock`
+or `openai`), asserting `call.start`, a `block.delta`, `call.end` succeeded,
+the read-back Call and the stub's stream record. The Bedrock smoke supplies a
 synthetic non-decodable `bedrock-short-term` credential and asserts the stub
 saw the bearer request over TLS:
 
 ```sh
 GEARBOX_BIN=/path/to/gearbox scripts/contract-smoke.sh anthropic
 GEARBOX_BIN=/path/to/gearbox scripts/contract-smoke.sh bedrock
+GEARBOX_BIN=/path/to/gearbox scripts/contract-smoke.sh openai
 ```
 
 Ports are overridable for a host already using the defaults:

@@ -227,10 +227,16 @@ type chatTool struct {
 	} `json:"function"`
 }
 
+type chatStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 type chatRequest struct {
-	Model          string        `json:"model"`
-	Messages       []chatMessage `json:"messages"`
-	Tools          []chatTool    `json:"tools"`
+	Model          string             `json:"model"`
+	Messages       []chatMessage      `json:"messages"`
+	Tools          []chatTool         `json:"tools"`
+	Stream         bool               `json:"stream"`
+	StreamOptions  *chatStreamOptions `json:"stream_options"`
 	ResponseFormat *struct {
 		Type       string `json:"type"`
 		JSONSchema *struct {
@@ -298,6 +304,10 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
 		return
 	}
+	if req.Stream {
+		s.handleChatStream(w, r, req)
+		return
+	}
 
 	last := lastMessage(req.Messages)
 	lastUser := lastUserMessage(req.Messages)
@@ -358,22 +368,8 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	var calls []toolCall
 	if reply == "tool_call" {
-		args := "{}"
-		if len(toolSchema) > 0 {
-			if encoded, err := json.Marshal(example(toolSchema)); err == nil {
-				args = string(encoded)
-			}
-		}
-		calls = []toolCall{{
-			ID:       fmt.Sprintf("call_stub_%d", index),
-			Type:     "function",
-			Function: functionCall{Name: toolName, Arguments: args},
-		}}
-		issued := make([]string, 0, len(calls))
-		for _, call := range calls {
-			issued = append(issued, call.ID)
-		}
-		s.setIssued(index, issued)
+		calls = []toolCall{toolCallFor(index, toolName, toolSchema)}
+		s.setIssued(index, []string{calls[0].ID})
 	}
 
 	if reply == "error" {

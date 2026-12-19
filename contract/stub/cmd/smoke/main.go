@@ -28,6 +28,7 @@ const bedrockCredentialSecret = "bedrock-api-key-stub!"
 
 var formats = map[string]formatSpec{
 	"anthropic": {"stream-stub", "1", "anthropic", "/v1/messages", "", "", false},
+	"openai":    {"stream-stub", "1", "openai", "/v1/chat/completions", "", "", false},
 	"bedrock": {
 		family:           "stream-stub",
 		version:          "1",
@@ -51,7 +52,7 @@ func main() {
 func run(format string) error {
 	spec, ok := formats[format]
 	if !ok {
-		return fmt.Errorf("unknown format %q (supported: anthropic, bedrock)", format)
+		return fmt.Errorf("unknown format %q (supported: anthropic, bedrock, openai)", format)
 	}
 	base, key, stub := os.Getenv("GEARBOX_URL"), os.Getenv("GEARBOX_KEY_STREAM"), os.Getenv("GEARBOX_STUB_URL")
 	if base == "" || key == "" || stub == "" {
