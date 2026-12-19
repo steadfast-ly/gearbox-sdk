@@ -9,19 +9,22 @@ parse. pydantic-ai's own output retries are disabled by :func:`make_agent`
 for one Call. Multiple output types are not expressible as one Gearbox
 ``output_schema`` and raise ``NotImplementedError``.
 
-Streaming is not part of Gearbox v1, so :meth:`GearboxModel.request_stream`
-raises ``NotImplementedError`` rather than pretending to stream.
+Streaming buffers the Call to ``call.end`` and replays the terminal answer as
+one completed response; usage is counted once, from ``call.end``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from typing import Any, ClassVar
+
+import httpx
 
 try:
     from pydantic_ai import Agent
@@ -52,7 +55,7 @@ try:
         UserPromptPart,
         VideoUrl,
     )
-    from pydantic_ai.models import Model, ModelRequestParameters
+    from pydantic_ai.models import CompletedStreamedResponse, Model, ModelRequestParameters
     from pydantic_ai.output import DEFAULT_OUTPUT_TOOL_NAME
     from pydantic_ai.profiles import DEFAULT_PROFILE, ModelProfileSpec
     from pydantic_ai.settings import ModelSettings, ToolOrOutput
@@ -84,7 +87,14 @@ from gearbox._gen.models import (
     ToolChoiceMode,
 )
 from gearbox.client import AsyncClient, Client, CreateResult, new_idempotency_key
-from gearbox.errors import GearboxError, ResponseError, WaitTimeoutError
+from gearbox.errors import (
+    GearboxError,
+    ResponseError,
+    StreamInterruptedError,
+    TransportError,
+    WaitTimeoutError,
+)
+from gearbox.stream import AsyncCallStream, CallStream
 
 _THINKING_LEVELS = {
     "minimal": "low",
@@ -103,6 +113,8 @@ _DEFAULT_DEADLINE = 600.0
 _ADAPTER_DEADLINE_MARGIN = 30.0
 _CONTRACT_DEFAULT_MAX_DEADLINE: float | None = 3600.0
 _CREATE_CLEANUP_TIMEOUT = 30.0
+_CANCEL_CLEANUP_TIMEOUT = 5.0
+_STREAM_END = object()
 _FINISH_REASONS: dict[str, FinishReason] = {
     "tool_use": "tool_call",
     "max_tokens": "length",
@@ -181,13 +193,263 @@ class GearboxModel(Model[Any]):
         model_request_parameters: ModelRequestParameters,
         run_context: Any = None,
     ) -> AsyncIterator[Any]:
-        """Gearbox v1 does not stream Calls."""
-        for _ in ():  # pragma: no cover - makes this an async generator
-            yield
-        raise NotImplementedError(
-            "GearboxModel does not support streaming: Gearbox v1 returns a Call's "
-            "answer as one terminal result"
+        """Buffer one streamed Call and replay its terminal answer."""
+        model_settings, model_request_parameters = self.prepare_request(
+            model_settings, model_request_parameters
         )
+        call_request = self._build_request(messages, model_settings, model_request_parameters)
+        call = await self._run_stream(call_request)
+        response = self._response(call, model_request_parameters)
+        yield CompletedStreamedResponse(
+            response,
+            model_request_parameters=model_request_parameters,
+            replay_events=True,
+        )
+
+    async def _run_stream(self, request: CallRequest) -> Call:
+        key = new_idempotency_key()
+        deadline_at = time.monotonic() + self._deadline_for(request)
+        call_id: str | None = None
+        cursor: str | None = None
+        attaching = False
+        while True:
+            stream: CallStream | AsyncCallStream
+            if attaching and call_id is not None:
+                stream = self._client.attach_stream(call_id, after=cursor, deadline_at=deadline_at)
+            else:
+                stream = self._client.stream_call(
+                    request, idempotency_key=key, deadline_at=deadline_at
+                )
+            opened = False
+            try:
+                await self._open_stream(stream, deadline_at)
+                opened = True
+                await self._read_stream(stream, deadline_at)
+            except _StreamDeadline as exc:
+                await self._close_stream(stream)
+                call_id = exc.call_id or call_id
+                cursor = exc.cursor or cursor
+                if call_id is not None:
+                    await self._cancel_best_effort(call_id)
+                    raise _deadline_error(call_id, key) from None
+                if not exc.started:
+                    raise _deadline_error_for(None, key) from None
+                learned = await self._finish_stream_create(request, key)
+                raise _deadline_error_for(learned, key) from None
+            except asyncio.CancelledError as exc:
+                await self._close_stream(stream)
+                await self._cancel_stream(exc, request, key, call_id or stream.call_id)
+                raise
+            except GearboxError as exc:
+                await self._close_stream(stream)
+                if not opened:
+                    if attaching:
+                        if call_id is None:
+                            raise
+                        call = await self._poll_or_cancel(call_id, deadline_at, key)
+                        return _check_call_with_ids(call, key)
+                    if exc.status == 503 and exc.call_id:
+                        call_id = exc.call_id
+                        cursor = getattr(exc, "cursor", None) or cursor
+                        attaching = True
+                        continue
+                    _ensure_ids(exc, call_id, key)
+                    raise
+                if _stream_interrupted(exc):
+                    interrupted_id = getattr(exc, "call_id", None) or stream.call_id or call_id
+                    interrupted_cursor = getattr(exc, "cursor", None)
+                    if interrupted_cursor is None:
+                        interrupted_cursor = stream.cursor
+                    if interrupted_id is not None:
+                        call_id = interrupted_id
+                        cursor = interrupted_cursor
+                        attaching = True
+                        continue
+                _ensure_ids(exc, call_id or stream.call_id, key)
+                raise
+            else:
+                if stream.detached:
+                    detached_id = stream.call_id or call_id
+                    if detached_id is None:
+                        error = ResponseError("the stream detached before call.start")
+                        _ensure_ids(error, None, key)
+                        raise error
+                    call_id = detached_id
+                    cursor = stream.cursor
+                    attaching = True
+                    continue
+                return _check_call_with_ids(stream.result, key)
+
+    async def _open_stream(self, stream: CallStream | AsyncCallStream, deadline_at: float) -> None:
+        remaining = deadline_at - time.monotonic()
+        if remaining <= 0:
+            raise _StreamDeadline(stream.call_id, stream.cursor, started=False)
+        if isinstance(stream, AsyncCallStream):
+            timeout = asyncio.timeout(remaining)
+            try:
+                async with timeout:
+                    await stream.__aenter__()
+            except TimeoutError:
+                if not timeout.expired():
+                    raise
+                await self._close_stream(stream)
+                raise _StreamDeadline(stream.call_id, stream.cursor, started=True) from None
+            except TransportError as exc:
+                if not _deadline_timed_out(exc, deadline_at):
+                    raise
+                await self._close_stream(stream)
+                raise _StreamDeadline(stream.call_id, stream.cursor, started=True) from None
+            return
+        aborted = threading.Event()
+
+        def enter() -> None:
+            stream.__enter__()
+            if aborted.is_set():
+                stream.abort()
+
+        try:
+            await asyncio.wait_for(asyncio.to_thread(enter), timeout=remaining)
+        except TimeoutError:
+            if time.monotonic() < deadline_at:
+                raise
+            aborted.set()
+            stream.abort()
+            raise _StreamDeadline(stream.call_id, stream.cursor, started=True) from None
+        except TransportError as exc:
+            if not _deadline_timed_out(exc, deadline_at):
+                raise
+            aborted.set()
+            stream.abort()
+            raise _StreamDeadline(stream.call_id, stream.cursor, started=True) from None
+        except asyncio.CancelledError:
+            aborted.set()
+            raise
+
+    async def _read_stream(self, stream: CallStream | AsyncCallStream, deadline_at: float) -> None:
+        if isinstance(stream, AsyncCallStream):
+            async_iterator = stream.__aiter__()
+            while True:
+                remaining = deadline_at - time.monotonic()
+                if remaining <= 0:
+                    await self._close_stream(stream)
+                    raise _StreamDeadline(stream.call_id, stream.cursor, started=True)
+                try:
+                    async with asyncio.timeout(remaining):
+                        await anext(async_iterator)
+                except StopAsyncIteration:
+                    return
+                except TimeoutError:
+                    await self._close_stream(stream)
+                    raise _StreamDeadline(stream.call_id, stream.cursor, started=True) from None
+                except TransportError as exc:
+                    if not _deadline_timed_out(exc, deadline_at):
+                        raise
+                    await self._close_stream(stream)
+                    raise _StreamDeadline(stream.call_id, stream.cursor, started=True) from None
+        sync_iterator = iter(stream)
+        while True:
+            remaining = deadline_at - time.monotonic()
+            if remaining <= 0:
+                stream.abort()
+                raise _StreamDeadline(stream.call_id, stream.cursor, started=True)
+            try:
+                event = await asyncio.wait_for(
+                    asyncio.to_thread(_next_stream_event, sync_iterator), timeout=remaining
+                )
+            except TimeoutError:
+                stream.abort()
+                raise _StreamDeadline(stream.call_id, stream.cursor, started=True) from None
+            except TransportError as exc:
+                if not _deadline_timed_out(exc, deadline_at):
+                    raise
+                stream.abort()
+                raise _StreamDeadline(stream.call_id, stream.cursor, started=True) from None
+            if event is _STREAM_END:
+                return
+
+    async def _close_stream(self, stream: CallStream | AsyncCallStream) -> None:
+        try:
+            if isinstance(stream, AsyncCallStream):
+                await stream.aclose()
+            else:
+                stream.abort()
+        except Exception:
+            pass
+
+    async def _cancel_stream(
+        self,
+        cancelled: asyncio.CancelledError,
+        request: CallRequest,
+        key: str,
+        call_id: str | None,
+    ) -> None:
+        vars(cancelled)["idempotency_key"] = key
+        if call_id is not None:
+            vars(cancelled)["call_id"] = call_id
+            await self._cancel_best_effort(call_id)
+            return
+        cleanup = asyncio.create_task(self._finish_stream_create(request, key, cancelled))
+        await self._await_cleanup(cleanup, _CREATE_CLEANUP_TIMEOUT + 5.0)
+
+    async def _finish_stream_create(
+        self,
+        request: CallRequest,
+        key: str,
+        cancelled: asyncio.CancelledError | None = None,
+    ) -> str | None:
+        call_id = await self._learn_stream_call_id(request, key)
+        if cancelled is not None:
+            vars(cancelled)["idempotency_key"] = key
+            if call_id is not None:
+                vars(cancelled)["call_id"] = call_id
+        if call_id is not None:
+            await self._cancel_best_effort(call_id)
+        return call_id
+
+    async def _learn_stream_call_id(self, request: CallRequest, key: str) -> str | None:
+        stream = self._client.stream_call(
+            request,
+            idempotency_key=key,
+            deadline_at=time.monotonic() + _CREATE_CLEANUP_TIMEOUT,
+        )
+        if isinstance(stream, AsyncCallStream):
+            try:
+                async with asyncio.timeout(_CREATE_CLEANUP_TIMEOUT):
+                    await stream.__aenter__()
+                    async_iterator = stream.__aiter__()
+                    while stream.call_id is None:
+                        await anext(async_iterator)
+            except StopAsyncIteration:
+                pass
+            except GearboxError as exc:
+                return exc.call_id or stream.call_id
+            except Exception:
+                return stream.call_id
+            finally:
+                await self._close_stream(stream)
+            return stream.call_id
+
+        def read_id() -> str | None:
+            try:
+                stream.__enter__()
+                sync_iterator = iter(stream)
+                while stream.call_id is None:
+                    next(sync_iterator)
+            except StopIteration:
+                pass
+            except Exception as exc:
+                return getattr(exc, "call_id", None) or stream.call_id
+            finally:
+                stream.close()
+            return stream.call_id
+
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(read_id), timeout=_CREATE_CLEANUP_TIMEOUT
+            )
+        except TimeoutError:
+            stream.abort()
+            return stream.call_id
 
     async def _run(self, request: CallRequest) -> Call:
         key = new_idempotency_key()
@@ -335,16 +597,24 @@ class GearboxModel(Model[Any]):
             with suppress(BaseException):
                 cleanup.result()
             return
+        cancelled: asyncio.CancelledError | None = None
         deadline = time.monotonic() + timeout
-        while not cleanup.done() and time.monotonic() < deadline:
+        while not cleanup.done():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                continue
-            except BaseException:
-                return
-        if not cleanup.done():
+                await asyncio.wait({cleanup}, timeout=remaining)
+            except asyncio.CancelledError as exc:
+                if cancelled is None:
+                    cancelled = exc
+        if cleanup.done():
+            with suppress(BaseException):
+                cleanup.result()
+        else:
             cleanup.cancel()
+        if cancelled is not None:
+            raise cancelled
 
     async def _cancel_best_effort(self, call_id: str) -> None:
         async def cancel() -> None:
@@ -354,7 +624,7 @@ class GearboxModel(Model[Any]):
                 await asyncio.to_thread(self._client.cancel_call, call_id)
 
         cleanup = asyncio.create_task(cancel())
-        await self._await_cleanup(cleanup, 5.0)
+        await self._await_cleanup(cleanup, _CANCEL_CLEANUP_TIMEOUT)
 
     def _build_request(
         self,
@@ -839,6 +1109,44 @@ def _deadline_error(call_id: str, key: str) -> WaitTimeoutError:
     error = WaitTimeoutError("the adapter reached its deadline")
     _attach_ids(error, call_id, key)
     return error
+
+
+def _deadline_error_for(call_id: str | None, key: str) -> WaitTimeoutError:
+    if call_id is None:
+        error = WaitTimeoutError("the adapter reached its deadline")
+        vars(error)["idempotency_key"] = key
+        return error
+    return _deadline_error(call_id, key)
+
+
+def _ensure_ids(error: GearboxError, call_id: str | None, key: str) -> None:
+    if error.idempotency_key is None:
+        vars(error)["idempotency_key"] = key
+    if error.call_id is None and call_id is not None:
+        vars(error)["call_id"] = call_id
+
+
+def _stream_interrupted(error: GearboxError) -> bool:
+    return isinstance(error, StreamInterruptedError)
+
+
+def _next_stream_event(iterator: Iterator[Any]) -> Any:
+    try:
+        return next(iterator)
+    except StopIteration:
+        return _STREAM_END
+
+
+def _deadline_timed_out(error: TransportError, deadline_at: float) -> bool:
+    return isinstance(error.cause, httpx.TimeoutException) and time.monotonic() >= deadline_at
+
+
+class _StreamDeadline(Exception):
+    def __init__(self, call_id: str | None, cursor: str | None, *, started: bool) -> None:
+        super().__init__()
+        self.call_id = call_id
+        self.cursor = cursor
+        self.started = started
 
 
 def _check_call_with_ids(call: Call, key: str) -> Call:

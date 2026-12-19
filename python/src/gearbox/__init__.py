@@ -139,13 +139,14 @@ from gearbox.errors import (
     GearboxError,
     ResponseCapError,
     ResponseError,
+    StreamInterruptedError,
     TransportError,
     WaitTimeoutError,
     decode_problem_payload,
     parse_retry_after,
 )
 from gearbox.openenums import cost_unpriced
-from gearbox.stream import AsyncCallStream, CallStream, StreamEventUnknown
+from gearbox.stream import AsyncCallStream, CallStream, StreamEventModel, StreamEventUnknown
 
 __version__ = version("steadfast-gearbox")
 
@@ -254,9 +255,11 @@ __all__ = [
     "StreamCallStartEvent",
     "StreamCallStateEvent",
     "StreamDelta",
+    "StreamEventModel",
     "StreamEventUnknown",
     "StreamGapEvent",
     "StreamGapEventReason",
+    "StreamInterruptedError",
     "StreamResetEvent",
     "StructuredOutput",
     "StructuredOutputRepairs",

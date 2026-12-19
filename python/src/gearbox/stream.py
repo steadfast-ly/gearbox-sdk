@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import socket
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, cast
@@ -20,11 +23,10 @@ from gearbox._gen.models import (
     StreamCallEndEvent,
     StreamCallStartEvent,
     StreamCallStateEvent,
-    StreamEvent,
     StreamGapEvent,
     StreamResetEvent,
 )
-from gearbox.errors import ResponseCapError, ResponseError, TransportError
+from gearbox.errors import ResponseCapError, ResponseError, StreamInterruptedError
 
 STREAM_READ_TIMEOUT = 45.0
 
@@ -59,12 +61,29 @@ class StreamEventUnknown(BaseModel):
     data: Any
 
 
+StreamEventModel = (
+    StreamCallStartEvent
+    | StreamCallStateEvent
+    | StreamAttemptStartEvent
+    | StreamResetEvent
+    | StreamGapEvent
+    | StreamBlockStartEvent
+    | StreamBlockDeltaEvent
+    | StreamBlockStopEvent
+    | StreamCallEndEvent
+    | StreamCallDetachedEvent
+    | StreamEventUnknown
+)
+
+
 class SSEParser:
     """Incremental SSE frame parser over raw bytes."""
 
     def __init__(self, max_event_bytes: int) -> None:
         self._max = max_event_bytes
         self._buf = bytearray()
+        self._pos = 0
+        self._scan = 0
         self._bom_checked = False
         self._event = ""
         self._id = ""
@@ -74,17 +93,26 @@ class SSEParser:
     def feed(self, chunk: bytes) -> Iterator[SSEFrame]:
         self._buf.extend(chunk)
         self._strip_bom()
-        while True:
-            line = self._next_line()
-            if line is None:
-                break
-            frame = self._line(line)
-            if frame is not None:
-                yield frame
-        if len(self._buf) > self._max:
-            raise ResponseCapError(
-                f"stream event exceeds the {self._max}-byte limit; raise max_response_bytes"
-            )
+        try:
+            while True:
+                line = self._next_line()
+                if line is None:
+                    break
+                frame = self._line(line)
+                if frame is not None:
+                    yield frame
+            if len(self._buf) - self._pos > self._max:
+                raise ResponseCapError(
+                    f"stream event exceeds the {self._max}-byte limit; raise max_response_bytes"
+                )
+        finally:
+            self._compact()
+
+    def _compact(self) -> None:
+        if self._pos:
+            del self._buf[: self._pos]
+            self._scan -= self._pos
+            self._pos = 0
 
     def _strip_bom(self) -> None:
         if self._bom_checked:
@@ -92,28 +120,33 @@ class SSEParser:
         buf = self._buf
         if buf.startswith(b"\xef\xbb\xbf"):
             del buf[:3]
+            self._pos = 0
+            self._scan = 0
             self._bom_checked = True
         elif len(buf) >= 3 or not b"\xef\xbb\xbf".startswith(bytes(buf)):
             self._bom_checked = True
 
     def _next_line(self) -> bytes | None:
         buf = self._buf
-        for index, byte in enumerate(buf):
-            if byte == 10:
-                line = bytes(buf[:index])
-                del buf[: index + 1]
-                return line
-            if byte == 13:
-                if index + 1 == len(buf):
-                    return None
-                if buf[index + 1] == 10:
-                    line = bytes(buf[:index])
-                    del buf[: index + 2]
-                    return line
-                line = bytes(buf[:index])
-                del buf[: index + 1]
-                return line
-        return None
+        start = self._scan
+        lf = buf.find(b"\n", start)
+        cr = buf.find(b"\r", start, lf if lf != -1 else len(buf))
+        if lf == -1 and cr == -1:
+            self._scan = len(buf)
+            return None
+        if cr != -1 and (lf == -1 or cr < lf):
+            if cr + 1 == len(buf):
+                self._scan = cr
+                return None
+            end = cr + 2 if buf[cr + 1] == 10 else cr + 1
+            line = bytes(buf[self._pos : cr])
+            self._pos = end
+            self._scan = end
+            return line
+        line = bytes(buf[self._pos : lf])
+        self._pos = lf + 1
+        self._scan = lf + 1
+        return line
 
     def _line(self, line: bytes) -> SSEFrame | None:
         if not line:
@@ -145,7 +178,7 @@ class SSEParser:
         frame: SSEFrame | None = None
         if self._data:
             frame = SSEFrame(
-                event=self._event or "message",
+                event=self._event,
                 data=b"\n".join(self._data),
                 id=self._id or None,
             )
@@ -160,6 +193,23 @@ def _unknown_event(frame: SSEFrame, event_type: str, data: Any) -> StreamEventUn
     return StreamEventUnknown.model_validate({"id": frame.id, "type": event_type, "data": data})
 
 
+def _response_socket(response: httpx.Response) -> Any:
+    network_stream = response.extensions.get("network_stream")
+    get_extra_info = getattr(network_stream, "get_extra_info", None)
+    return get_extra_info("socket") if get_extra_info is not None else None
+
+
+def _shutdown_socket(sock: Any) -> None:
+    if sock is not None:
+        with suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+
+
+def _abort_response(response: httpx.Response) -> None:
+    _shutdown_socket(_response_socket(response))
+    response.close()
+
+
 def _validation_details(exc: ValidationError) -> str:
     return "; ".join(
         f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
@@ -167,7 +217,7 @@ def _validation_details(exc: ValidationError) -> str:
     )
 
 
-def decode_frame(frame: SSEFrame) -> StreamEvent | StreamEventUnknown:
+def decode_frame(frame: SSEFrame) -> StreamEventModel:
     """Decode one SSE frame into its typed model, or an unknown passthrough."""
     raw = frame.data
     try:
@@ -177,7 +227,7 @@ def decode_frame(frame: SSEFrame) -> StreamEvent | StreamEventUnknown:
             raise ResponseError(f"stream event {frame.event!r} is not valid JSON: {exc}") from exc
         return _unknown_event(frame, frame.event, raw.decode("utf-8", "replace"))
     event_type = frame.event
-    if isinstance(payload, dict):
+    if not event_type and isinstance(payload, dict):
         declared = payload.get("type")
         if isinstance(declared, str):
             event_type = declared
@@ -188,7 +238,7 @@ def decode_frame(frame: SSEFrame) -> StreamEvent | StreamEventUnknown:
     if not isinstance(payload, dict):
         raise ResponseError(f"stream event {event_type!r} is not a JSON object")
     try:
-        return cast(StreamEvent, model.model_validate(payload))
+        return cast(StreamEventModel, model.model_validate(payload))
     except ValidationError as exc:
         raise ResponseError(
             f"stream event {event_type!r} does not match the contract: {_validation_details(exc)}"
@@ -218,7 +268,7 @@ class _StreamState:
             raise RuntimeError("the stream has no call.end result")
         return self._result
 
-    def observe(self, frame: SSEFrame, event: StreamEvent | StreamEventUnknown) -> None:
+    def observe(self, frame: SSEFrame, event: StreamEventModel) -> None:
         if frame.id:
             self.cursor = frame.id
         if isinstance(event, StreamCallStartEvent):
@@ -298,6 +348,11 @@ class _BaseCallStream:
     def _error(self, exc: BaseException) -> None:
         self._state.attach(exc)
 
+    def _closed_error(self) -> RuntimeError:
+        error = RuntimeError("stream is closed")
+        self._error(error)
+        return error
+
 
 class CallStream(_BaseCallStream):
     """A synchronous stream of typed Call events, opened as a context manager."""
@@ -317,6 +372,8 @@ class CallStream(_BaseCallStream):
             cursor=cursor,
             max_response_bytes=max_response_bytes,
         )
+        self._lock = threading.Lock()
+        self._reading = False
         self._open_response = open_response
 
     def __enter__(self) -> CallStream:
@@ -338,20 +395,56 @@ class CallStream(_BaseCallStream):
         except Exception as exc:
             self._error(exc)
             raise
-        self._response = response
-        self._opened = True
+        with self._lock:
+            closed = self._closed
+            if not closed:
+                self._response = response
+                self._opened = True
+        if closed:
+            _abort_response(response)
+            error = RuntimeError("stream is closed")
+            self._error(error)
+            raise error
+
+    def _start_read(self) -> httpx.Response:
+        with self._lock:
+            response = self._response
+            if response is not None:
+                self._reading = True
+                return response
+        error = RuntimeError("stream is closed")
+        self._error(error)
+        raise error
 
     def close(self) -> None:
-        response = self._response
-        self._response = None
-        self._closed = True
+        with self._lock:
+            response = self._response
+            self._response = None
+            self._closed = True
+            self._reading = False
         if response is not None:
             response.close()
 
-    def __iter__(self) -> Iterator[StreamEvent | StreamEventUnknown]:
+    def abort(self) -> None:
+        """Close the stream and unblock a read in another thread."""
+        with self._lock:
+            self._closed = True
+            response = self._response
+            sock = _response_socket(response) if response is not None else None
+            reading = self._reading and sock is not None
+            if not reading:
+                self._response = None
+        if response is None:
+            return
+        if reading:
+            _shutdown_socket(sock)
+        else:
+            _abort_response(response)
+
+    def __iter__(self) -> Iterator[StreamEventModel]:
         if not self._opened:
             self._open()
-        response = self._response_or_raise()
+        response = self._start_read()
         parser = SSEParser(self._max_response_bytes)
         try:
             for chunk in response.iter_bytes():
@@ -362,16 +455,20 @@ class CallStream(_BaseCallStream):
                     if self._state.terminal:
                         return
         except httpx.HTTPError as exc:
-            interrupted = TransportError(f"stream interrupted: {exc}", cause=exc)
+            if self._closed:
+                raise self._closed_error() from exc
+            interrupted = StreamInterruptedError(f"stream interrupted: {exc}", cause=exc)
             self._error(interrupted)
             raise interrupted from exc
         except Exception as exc:
+            if self._closed:
+                raise self._closed_error() from exc
             self._error(exc)
             raise
         finally:
             self.close()
         if not self._state.terminal:
-            eof_error = ResponseError("stream ended before call.end or call.detached")
+            eof_error = StreamInterruptedError("stream ended before call.end or call.detached")
             self._error(eof_error)
             raise eof_error
 
@@ -415,6 +512,9 @@ class AsyncCallStream(_BaseCallStream):
         except Exception as exc:
             self._error(exc)
             raise
+        if self._closed:
+            await response.aclose()
+            raise self._closed_error()
         self._response = response
         self._opened = True
 
@@ -425,7 +525,7 @@ class AsyncCallStream(_BaseCallStream):
         if response is not None:
             await response.aclose()
 
-    async def __aiter__(self) -> AsyncIterator[StreamEvent | StreamEventUnknown]:
+    async def __aiter__(self) -> AsyncIterator[StreamEventModel]:
         if not self._opened:
             await self._open()
         response = self._response_or_raise()
@@ -439,15 +539,19 @@ class AsyncCallStream(_BaseCallStream):
                     if self._state.terminal:
                         return
         except httpx.HTTPError as exc:
-            interrupted = TransportError(f"stream interrupted: {exc}", cause=exc)
+            if self._closed:
+                raise self._closed_error() from exc
+            interrupted = StreamInterruptedError(f"stream interrupted: {exc}", cause=exc)
             self._error(interrupted)
             raise interrupted from exc
         except Exception as exc:
+            if self._closed:
+                raise self._closed_error() from exc
             self._error(exc)
             raise
         finally:
             await self.aclose()
         if not self._state.terminal:
-            eof_error = ResponseError("stream ended before call.end or call.detached")
+            eof_error = StreamInterruptedError("stream ended before call.end or call.detached")
             self._error(eof_error)
             raise eof_error
