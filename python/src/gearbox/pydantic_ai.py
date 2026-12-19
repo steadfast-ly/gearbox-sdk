@@ -9,8 +9,10 @@ parse. pydantic-ai's own output retries are disabled by :func:`make_agent`
 for one Call. Multiple output types are not expressible as one Gearbox
 ``output_schema`` and raise ``NotImplementedError``.
 
-Streaming is not part of Gearbox v1, so :meth:`GearboxModel.request_stream`
-raises ``NotImplementedError`` rather than pretending to stream.
+D-prime prototype: :meth:`GearboxModel.request_stream` streams a Call live, and the
+capability :func:`make_agent` installs abandons the live stream on the first
+``reset``, re-attaches by cursor, buffers to ``call.end`` and replays it as the
+next attempt.
 """
 
 from __future__ import annotations
@@ -19,8 +21,10 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 try:
@@ -30,6 +34,7 @@ try:
         KNOWN_IMAGE_MEDIA_TYPES,
         FileInputKind,
     )
+    from pydantic_ai.capabilities import AbstractCapability
     from pydantic_ai.messages import (
         AudioUrl,
         BinaryContent,
@@ -41,6 +46,7 @@ try:
         ModelRequest,
         ModelResponse,
         ModelResponsePart,
+        ModelResponseStreamEvent,
         RetryPromptPart,
         SystemPromptPart,
         TextContent,
@@ -52,10 +58,16 @@ try:
         UserPromptPart,
         VideoUrl,
     )
-    from pydantic_ai.models import Model, ModelRequestParameters
+    from pydantic_ai.models import (
+        Model,
+        ModelRequestContext,
+        ModelRequestParameters,
+        StreamedResponse,
+    )
     from pydantic_ai.output import DEFAULT_OUTPUT_TOOL_NAME
     from pydantic_ai.profiles import DEFAULT_PROFILE, ModelProfileSpec
     from pydantic_ai.settings import ModelSettings, ToolOrOutput
+    from pydantic_ai.tools import RunContext
     from pydantic_ai.usage import RequestUsage
 except ImportError as exc:  # pragma: no cover - the extra is the supported install
     raise ImportError(
@@ -77,6 +89,12 @@ from gearbox._gen.models import (
     ModelRef,
     NamedToolChoice,
     SelectorRef,
+    StreamBlockDeltaEvent,
+    StreamBlockStartEvent,
+    StreamCallDetachedEvent,
+    StreamCallEndEvent,
+    StreamCallStartEvent,
+    StreamResetEvent,
     ThinkingBudget,
     ThinkingEffort,
     ThinkingEffortLevel,
@@ -85,6 +103,7 @@ from gearbox._gen.models import (
 )
 from gearbox.client import AsyncClient, Client, CreateResult, new_idempotency_key
 from gearbox.errors import GearboxError, ResponseError, WaitTimeoutError
+from gearbox.stream import AsyncCallStream, CallStream
 
 _THINKING_LEVELS = {
     "minimal": "low",
@@ -111,6 +130,273 @@ _FINISH_REASONS: dict[str, FinishReason] = {
 }
 _IMAGE_MEDIA_TYPES = KNOWN_IMAGE_MEDIA_TYPES
 _DOCUMENT_MEDIA_TYPES = KNOWN_DOCUMENT_MEDIA_TYPES
+_STREAM_DONE = object()
+
+
+def _next_sync(iterator: Iterator[Any]) -> Any:
+    return next(iterator, _STREAM_DONE)
+
+
+async def _aclose_async(iterator: AsyncIterator[Any]) -> None:
+    aclose = getattr(iterator, "aclose", None)
+    if aclose is not None:
+        await aclose()
+
+
+@dataclass
+class _StreamSession:
+    model: GearboxModel
+    request_context: ModelRequestContext
+    reset_event: asyncio.Event = field(default_factory=asyncio.Event)
+    abandoned: asyncio.Event = field(default_factory=asyncio.Event)
+    call_id: str | None = None
+    cursor: str | None = None
+    key: str | None = None
+    buffered: list[Any] = field(default_factory=list)
+
+    def note_reset(self, call_id: str | None, cursor: str | None, key: str | None) -> None:
+        self.call_id = call_id
+        self.cursor = cursor
+        self.key = key
+        self.reset_event.set()
+
+    async def buffer_to_end(self) -> Call:
+        if self.call_id is None:
+            raise ResponseError("the stream reset before call.start")
+        cursor = self.cursor
+        for _ in range(3):
+            attach = self.model._client.attach_stream(self.call_id, after=cursor)
+            if isinstance(attach, AsyncCallStream):
+                async with attach as stream:
+                    call = await self._consume_async(stream)
+                    if call is not None:
+                        return call
+                    cursor = stream.cursor
+            else:
+                attach.__enter__()
+                try:
+                    call = await self._consume_sync(attach)
+                    if call is not None:
+                        return call
+                    cursor = attach.cursor
+                finally:
+                    attach.__exit__(None, None, None)
+        raise ResponseError("the re-attached stream detached before call.end")
+
+    async def _consume_async(self, stream: AsyncCallStream) -> Call | None:
+        iterator = stream.__aiter__()
+        try:
+            while True:
+                try:
+                    event = await anext(iterator)
+                except StopAsyncIteration:
+                    raise ResponseError("the re-attached stream ended before call.end") from None
+                if isinstance(event, StreamCallEndEvent):
+                    return _check_call_with_ids(event, self.key or "")
+                if isinstance(event, StreamCallDetachedEvent):
+                    return None
+                self.buffered.append(event)
+        finally:
+            await _aclose_async(iterator)
+
+    async def _consume_sync(self, stream: CallStream) -> Call | None:
+        iterator = iter(stream)
+        try:
+            while True:
+                event = await asyncio.to_thread(_next_sync, iterator)
+                if event is _STREAM_DONE:
+                    raise ResponseError("the re-attached stream ended before call.end")
+                if isinstance(event, StreamCallEndEvent):
+                    return _check_call_with_ids(event, self.key or "")
+                if isinstance(event, StreamCallDetachedEvent):
+                    return None
+                self.buffered.append(event)
+        finally:
+            close = getattr(iterator, "close", None)
+            if close is not None:
+                close()
+
+
+@dataclass
+class _GearboxStreamedResponse(StreamedResponse):
+    _model: GearboxModel
+    _stream: AsyncCallStream | CallStream
+    _session: _StreamSession | None
+    _timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    _call_id: str | None = field(default=None, init=False)
+    _saw_part: bool = field(default=False, init=False)
+    _reset_seen: bool = field(default=False, init=False)
+
+    async def _get_event_iterator(self) -> AsyncIterator[ModelResponseStreamEvent]:
+        if isinstance(self._stream, AsyncCallStream):
+            iterator = self._stream.__aiter__()
+            try:
+                while True:
+                    try:
+                        event = await anext(iterator)
+                    except StopAsyncIteration:
+                        break
+                    if isinstance(event, StreamResetEvent) and self._on_reset():
+                        await _aclose_async(iterator)
+                        await self._wait_abandoned()
+                        return
+                    if isinstance(event, StreamCallEndEvent):
+                        for mapped in self._finish(event):
+                            yield mapped
+                        return
+                    for mapped in self._map_event(event):
+                        yield mapped
+            finally:
+                await _aclose_async(iterator)
+        else:
+            sync_iterator = iter(self._stream)
+            try:
+                while True:
+                    event = await asyncio.to_thread(_next_sync, sync_iterator)
+                    if event is _STREAM_DONE:
+                        break
+                    if isinstance(event, StreamResetEvent) and self._on_reset():
+                        close = getattr(sync_iterator, "close", None)
+                        if close is not None:
+                            close()
+                        self._stream.close()
+                        await self._wait_abandoned()
+                        return
+                    if isinstance(event, StreamCallEndEvent):
+                        for mapped in self._finish(event):
+                            yield mapped
+                        return
+                    for mapped in self._map_event(event):
+                        yield mapped
+            finally:
+                close = getattr(sync_iterator, "close", None)
+                if close is not None:
+                    close()
+
+    def _on_reset(self) -> bool:
+        if self._reset_seen:
+            return False
+        self._reset_seen = True
+        session = self._session
+        if session is None:
+            return False
+        session.note_reset(self._stream.call_id, self._stream.cursor, self._stream.idempotency_key)
+        return True
+
+    async def _wait_abandoned(self) -> None:
+        session = self._session
+        if session is not None:
+            await session.abandoned.wait()
+
+    def _finish(self, event: StreamCallEndEvent) -> Iterator[ModelResponseStreamEvent]:
+        call = _check_call_with_ids(event, self._stream.idempotency_key or "")
+        self.provider_details = _provider_details(call)
+        self.finish_reason = _FINISH_REASONS.get(str(call.stop_reason), "stop")
+        self._add_usage(_usage(call), reported=True, cumulative=True)
+        if not self._saw_part:
+            mapped = self._model._response(call, self.model_request_parameters)
+            for part in mapped.parts:
+                yield self._parts_manager.handle_part(vendor_part_id=None, part=part)
+
+    def _map_event(self, event: Any) -> Iterator[ModelResponseStreamEvent]:
+        if isinstance(event, StreamCallStartEvent):
+            self._call_id = event.id
+        elif isinstance(event, StreamBlockStartEvent):
+            vendor = ("gbx", event.index)
+            kind = str(event.block.type)
+            if kind == "text":
+                self._saw_part = True
+                yield self._parts_manager.handle_part(
+                    vendor_part_id=vendor, part=TextPart(content="")
+                )
+            elif kind == "tool_use":
+                self._saw_part = True
+                yield self._parts_manager.handle_tool_call_part(
+                    vendor_part_id=vendor,
+                    tool_name=event.block.name or "",
+                    args="",
+                    tool_call_id=event.block.id,
+                )
+        elif isinstance(event, StreamBlockDeltaEvent):
+            vendor = ("gbx", event.index)
+            kind = str(event.delta.type)
+            if kind == "text":
+                yield from self._parts_manager.handle_text_delta(
+                    vendor_part_id=vendor, content=event.delta.text or ""
+                )
+            elif kind == "input_json":
+                yield from self._parts_manager.handle_tool_call_delta_events(
+                    vendor_part_id=vendor, args=event.delta.partial_json or ""
+                )
+
+    async def close_stream(self) -> None:
+        stream = self._stream
+        if isinstance(stream, AsyncCallStream):
+            await stream.aclose()
+        else:
+            stream.close()
+
+    @property
+    def model_name(self) -> str:
+        return self._model.model_name
+
+    @property
+    def provider_name(self) -> str:
+        return "gearbox"
+
+    @property
+    def provider_url(self) -> None:
+        return None
+
+    @property
+    def timestamp(self) -> datetime:
+        return self._timestamp
+
+
+class _GearboxStreamingCapability(AbstractCapability[Any]):
+    async def wrap_model_request(
+        self,
+        ctx: RunContext[Any],
+        *,
+        request_context: ModelRequestContext,
+        handler: Callable[[ModelRequestContext], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        model = request_context.model
+        if not request_context.streaming or not isinstance(model, GearboxModel):
+            return await handler(request_context)
+        session = _StreamSession(model=model, request_context=request_context)
+        key = (ctx.run_id, ctx.run_step)
+        model._stream_sessions[key] = session
+
+        async def run_handler() -> ModelResponse:
+            return await handler(request_context)
+
+        handler_task: asyncio.Task[ModelResponse] = asyncio.create_task(run_handler())
+        reset_task = asyncio.create_task(session.reset_event.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {handler_task, reset_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if handler_task in done or not session.reset_event.is_set():
+                return await handler_task
+            handler_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await handler_task
+            call = await session.buffer_to_end()
+            response = model._response(call, request_context.model_request_parameters)
+            return replace(response, provider_details=_provider_details(call))
+        finally:
+            reset_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await reset_task
+            model._stream_sessions.pop(key, None)
+
+
+def _provider_details(call: Call) -> dict[str, Any]:
+    return {
+        "gearbox_call_id": call.id,
+        "gearbox_attempts": [attempt.number for attempt in call.attempts],
+    }
 
 
 class GearboxModel(Model[Any]):
@@ -139,6 +425,7 @@ class GearboxModel(Model[Any]):
         self._deadline = deadline
         self._model: ModelRef = AliasRef(alias=model) if isinstance(model, str) else model
         self._model_name = _model_name(self._model)
+        self._stream_sessions: dict[tuple[str | None, int], _StreamSession] = {}
 
     @property
     def model_name(self) -> str:
@@ -180,14 +467,37 @@ class GearboxModel(Model[Any]):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
         run_context: Any = None,
-    ) -> AsyncIterator[Any]:
-        """Gearbox v1 does not stream Calls."""
-        for _ in ():  # pragma: no cover - makes this an async generator
-            yield
-        raise NotImplementedError(
-            "GearboxModel does not support streaming: Gearbox v1 returns a Call's "
-            "answer as one terminal result"
+    ) -> AsyncIterator[StreamedResponse]:
+        """Open one streamed Call and yield its live response."""
+        model_settings, model_request_parameters = self.prepare_request(
+            model_settings, model_request_parameters
         )
+        call_request = self._build_request(messages, model_settings, model_request_parameters)
+        key = new_idempotency_key()
+        if isinstance(run_context, RunContext):
+            session = self._stream_sessions.get((run_context.run_id, run_context.run_step))
+        else:
+            session = next(iter(self._stream_sessions.values()), None)
+        stream = self._client.stream_call(call_request, idempotency_key=key)
+        if isinstance(stream, AsyncCallStream):
+            async with stream:
+                yield _GearboxStreamedResponse(
+                    model_request_parameters=model_request_parameters,
+                    _model=self,
+                    _stream=stream,
+                    _session=session,
+                )
+            return
+        stream.__enter__()
+        try:
+            yield _GearboxStreamedResponse(
+                model_request_parameters=model_request_parameters,
+                _model=self,
+                _stream=stream,
+                _session=session,
+            )
+        finally:
+            stream.__exit__(None, None, None)
 
     async def _run(self, request: CallRequest) -> Call:
         key = new_idempotency_key()
@@ -419,6 +729,12 @@ def make_agent(model: GearboxModel, *args: Any, **kwargs: Any) -> Agent[Any, Any
     budget is forced to zero; other retry budgets the caller passes are kept.
     """
     kwargs["retries"] = _zero_output_retries(kwargs.get("retries"))
+    capabilities = kwargs.get("capabilities")
+    streaming = _GearboxStreamingCapability()
+    if capabilities is None:
+        kwargs["capabilities"] = [streaming]
+    else:
+        kwargs["capabilities"] = [*capabilities, streaming]
     return Agent(model, *args, **kwargs)
 
 

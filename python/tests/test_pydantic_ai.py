@@ -200,17 +200,6 @@ def test_make_agent_disables_output_retries() -> None:
     assert with_int_retries._max_output_retries == 0
 
 
-def test_request_stream_raises_a_clear_error() -> None:
-    model = GearboxModel(make_client(lambda request: httpx.Response(200)), "claude")
-
-    async def scenario() -> None:
-        with pytest.raises(NotImplementedError, match="does not support streaming"):
-            async with model.request_stream([], None, ModelRequestParameters()):
-                pass
-
-    run(scenario())
-
-
 def test_async_client_backs_the_adapter() -> None:
     from gearbox import AsyncClient
 
