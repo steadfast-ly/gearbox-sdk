@@ -124,6 +124,28 @@ catalog:
           input_usd_per_mtok: "1.00"
           cache_read_usd_per_mtok: "0.10"
           output_usd_per_mtok: "2.00"
+    - name: contract-stream-openai
+      maker: anthropic
+      family: stream-stub
+      version: "1"
+      provider: openai
+      upstream_model: contract-model
+      base_url: http://127.0.0.1:8099/v1
+      capabilities:
+        context_window: 128000
+        max_output: 4096
+        streaming: true
+        native_schema: true
+        images: true
+        image_media_types: [image/png, image/jpeg, image/webp]
+        documents: true
+        document_media_types: [application/pdf]
+      service_tiers: [default]
+      prices:
+        default:
+          input_usd_per_mtok: "1.00"
+          cache_read_usd_per_mtok: "0.10"
+          output_usd_per_mtok: "2.00"
   current:
     stub: "1"
     stream-stub: "1"
