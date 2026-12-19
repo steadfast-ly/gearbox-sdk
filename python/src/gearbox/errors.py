@@ -69,6 +69,7 @@ __all__ = [
     "SchemaInvalidError",
     "SelectorUnavailableError",
     "SourceUnavailableError",
+    "StreamInterruptedError",
     "TransportError",
     "UnauthenticatedError",
     "UnavailableError",
@@ -97,6 +98,10 @@ class TransportError(GearboxError):
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.detail!r})"
+
+
+class StreamInterruptedError(TransportError):
+    """A stream ended, timed out or reset before call.end or call.detached."""
 
 
 class ResponseError(GearboxError):

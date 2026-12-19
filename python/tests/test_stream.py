@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 
 import httpx
 import pytest
@@ -25,11 +27,13 @@ from gearbox import (
     StreamCallStateEvent,
     StreamEventUnknown,
     StreamGapEvent,
+    StreamInterruptedError,
     StreamResetEvent,
     TransportError,
     UnavailableError,
     api_key,
 )
+from gearbox.stream import SSEParser
 
 from .conftest import (
     CALL_ID,
@@ -116,13 +120,16 @@ class TrackingSyncStream(httpx.SyncByteStream):
 
 
 class TrackingAsyncStream(httpx.AsyncByteStream):
-    def __init__(self, chunks: list[bytes]) -> None:
+    def __init__(self, chunks: list[bytes], error: Exception | None = None) -> None:
         self._chunks = chunks
+        self._error = error
         self.closed = False
 
     async def __aiter__(self):
         for chunk in self._chunks:
             yield chunk
+        if self._error is not None:
+            raise self._error
 
     async def aclose(self) -> None:
         self.closed = True
@@ -268,6 +275,56 @@ def test_stream_call_strips_leading_bom_and_keeps_first_frame_type_and_cursor() 
     assert stream.result.state == "succeeded"
 
 
+def test_sse_parser_parses_a_4_mib_single_line_event_in_chunks() -> None:
+    payload = b"x" * (4 << 20)
+    raw = b"event: call.end\nid: 1\ndata: " + payload + b"\n\n"
+    max_bytes = len(payload) + 1024
+    chunked = SSEParser(max_bytes)
+    frames = []
+    started = time.monotonic()
+    for offset in range(0, len(raw), 1024):
+        frames.extend(chunked.feed(raw[offset : offset + 1024]))
+    elapsed = time.monotonic() - started
+    unchunked = list(SSEParser(max_bytes).feed(raw))
+    assert frames == unchunked, "chunked and unchunked parses must agree"
+    assert len(frames) == 1
+    assert frames[0].event == "call.end"
+    assert frames[0].id == "1"
+    assert frames[0].data == payload
+    assert elapsed < 1.0, "chunked parsing must stay linear in the event size"
+
+
+def test_sse_parser_parses_a_4_mib_chunk_of_short_lf_lines_in_linear_time() -> None:
+    line = b":0123456789abcdef\n"
+    raw = line * ((4 << 20) // len(line)) + b"data: hi\n\n"
+    parser = SSEParser(1024)
+    started = time.monotonic()
+    frames = list(parser.feed(raw))
+    elapsed = time.monotonic() - started
+    assert len(frames) == 1
+    assert frames[0].data == b"hi"
+    assert elapsed < 1.0, "many short LF-only lines must parse in linear time"
+
+
+def test_sse_event_name_wins_over_data_type() -> None:
+    p = payloads()
+    body = (
+        sse("call.start", p["call.start"], event_id="0.0")
+        + sse("x", p["call.end"])
+        + sse("call.end", p["call.end"])
+    )
+    client = make_client(lambda request: httpx.Response(200, content=body.encode()))
+    with client.stream_call(minimal_request()) as stream:
+        events = list(stream)
+    assert len(events) == 3
+    unknown = events[1]
+    assert isinstance(unknown, StreamEventUnknown)
+    assert unknown.type == "x"
+    assert unknown.data == p["call.end"]
+    assert isinstance(events[2], StreamCallEndEvent)
+    assert stream.result.state == "succeeded"
+
+
 def test_stream_call_handles_crlf_and_chunked_frames() -> None:
     p = payloads()
     content = (
@@ -313,6 +370,118 @@ def test_stream_call_break_and_context_exit_close_without_delete() -> None:
     assert stream2._closed
 
 
+class ClosingResponse(httpx.Response):
+    def __init__(self) -> None:
+        self.closes = 0
+        self._counting = False
+        super().__init__(200)
+        self.closes = 0
+        self._counting = True
+
+    def close(self) -> None:
+        if self._counting:
+            self.closes += 1
+            if self.closes > 1:
+                raise ValueError("response closed twice")
+        super().close()
+
+    async def aclose(self) -> None:
+        if self._counting:
+            self.closes += 1
+            if self.closes > 1:
+                raise ValueError("response closed twice")
+        await super().aclose()
+
+
+def test_call_stream_abort_racing_open_closes_the_response_once() -> None:
+    response = ClosingResponse()
+    opening = threading.Event()
+    release = threading.Event()
+    outcome: list[BaseException | None] = []
+
+    def open_response() -> httpx.Response:
+        opening.set()
+        assert release.wait(timeout=2)
+        return response
+
+    stream = CallStream(
+        open_response,
+        idempotency_key="key-1",
+        call_id=None,
+        cursor=None,
+        max_response_bytes=1024,
+    )
+
+    def enter() -> None:
+        try:
+            with stream:
+                pass
+        except BaseException as exc:
+            outcome.append(exc)
+        else:
+            outcome.append(None)
+
+    worker = threading.Thread(target=enter)
+    worker.start()
+    assert opening.wait(timeout=2)
+    stream.abort()
+    release.set()
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert response.closes == 1, "abort and a late open must close the response once"
+    assert len(outcome) == 1
+    assert not isinstance(outcome[0], ValueError)
+    assert isinstance(outcome[0], RuntimeError)
+
+
+def test_async_call_stream_aclose_racing_open_closes_the_response_once() -> None:
+    async def scenario() -> None:
+        response = ClosingResponse()
+        opening = asyncio.Event()
+        release = asyncio.Event()
+
+        async def open_response() -> httpx.Response:
+            opening.set()
+            await release.wait()
+            return response
+
+        stream = AsyncCallStream(
+            open_response,
+            idempotency_key="key-1",
+            call_id=None,
+            cursor=None,
+            max_response_bytes=1024,
+        )
+        events: list[object] = []
+        outcome: list[BaseException | None] = []
+
+        async def consume() -> None:
+            try:
+                async for event in stream:
+                    events.append(event)
+            except BaseException as exc:
+                outcome.append(exc)
+            else:
+                outcome.append(None)
+
+        task = asyncio.create_task(consume())
+        await opening.wait()
+        await stream.aclose()
+        release.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert events == []
+        assert response.closes == 1, "aclose and a late open must close the response once"
+        assert len(outcome) == 1
+        error = outcome[0]
+        assert isinstance(error, RuntimeError)
+        assert str(error) == "stream is closed"
+        assert error.idempotency_key == "key-1"
+        assert error.call_id is None
+        assert error.cursor is None
+
+    run(scenario())
+
+
 def test_stream_call_is_single_use() -> None:
     body = sse("call.start", payloads()["call.start"], event_id="0.0")
     body += sse("call.end", payloads()["call.end"])
@@ -354,6 +523,53 @@ def test_stream_closed_errors_carry_context() -> None:
     assert raised_iter.value.idempotency_key == "key-1"
     assert raised_iter.value.call_id == CALL_ID
     assert raised_iter.value.cursor == "0.0"
+
+
+@pytest.mark.parametrize("action", ["abort", "close"])
+def test_stream_call_caller_close_wakes_read_with_closed_error(action: str) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class BlockingStream(httpx.SyncByteStream):
+        closed = False
+
+        def __iter__(self):
+            yield sse("call.start", payloads()["call.start"], event_id="0.0").encode()
+            started.set()
+            release.wait(timeout=5)
+            raise httpx.ReadError("connection reset")
+
+        def close(self) -> None:
+            self.closed = True
+            release.set()
+
+    tracked = BlockingStream()
+    client = make_client(lambda request: httpx.Response(200, stream=tracked))
+    stream = client.stream_call(minimal_request(), idempotency_key="key-1")
+    outcomes: list[BaseException] = []
+
+    def consume() -> None:
+        try:
+            with stream:
+                for _event in stream:
+                    pass
+        except BaseException as exc:
+            outcomes.append(exc)
+
+    worker = threading.Thread(target=consume)
+    worker.start()
+    assert started.wait(timeout=5)
+    getattr(stream, action)()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert tracked.closed
+    assert len(outcomes) == 1
+    error = outcomes[0]
+    assert isinstance(error, RuntimeError)
+    assert str(error) == "stream is closed"
+    assert error.idempotency_key == "key-1"
+    assert error.call_id == CALL_ID
+    assert error.cursor == "0.0"
 
 
 def test_stream_call_read_timeout_is_45s_and_connect_follows_client() -> None:
@@ -482,10 +698,11 @@ def test_stream_call_errors_carry_context_over_cap_eof_and_transport() -> None:
 
     client_eof = make_client(lambda request: httpx.Response(200, content=start.encode()))
     with (
-        pytest.raises(ResponseError) as raised_eof,
+        pytest.raises(StreamInterruptedError) as raised_eof,
         client_eof.stream_call(minimal_request(), idempotency_key="key-1") as stream,
     ):
         list(stream)
+    assert isinstance(raised_eof.value, TransportError)
     assert raised_eof.value.idempotency_key == "key-1"
     assert raised_eof.value.call_id == CALL_ID
     assert raised_eof.value.cursor == "0.0"
@@ -493,7 +710,7 @@ def test_stream_call_errors_carry_context_over_cap_eof_and_transport() -> None:
     tracked = TrackingSyncStream([start.encode()], error=httpx.ReadTimeout("stalled"))
     client_transport = make_client(lambda request: httpx.Response(200, stream=tracked), retries=2)
     with (
-        pytest.raises(TransportError) as raised_transport,
+        pytest.raises(StreamInterruptedError) as raised_transport,
         client_transport.stream_call(minimal_request(), idempotency_key="key-1") as stream,
     ):
         list(stream)
@@ -502,6 +719,49 @@ def test_stream_call_errors_carry_context_over_cap_eof_and_transport() -> None:
     assert raised_transport.value.call_id == CALL_ID
     assert raised_transport.value.cursor == "0.0"
     assert tracked.closed
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError],
+)
+def test_pre_header_stream_errors_raise_stream_interrupted(
+    error_type: type[httpx.HTTPError],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error_type("pre-header failure", request=request)
+
+    client = make_client(handler)
+    with (
+        pytest.raises(StreamInterruptedError) as raised,
+        client.stream_call(minimal_request(), idempotency_key="key-1"),
+    ):
+        pass
+    assert isinstance(raised.value.cause, error_type)
+    assert raised.value.idempotency_key == "key-1"
+    assert raised.value.call_id is None
+    assert raised.value.cursor is None
+
+    attach_client = make_client(handler)
+    with (
+        pytest.raises(StreamInterruptedError) as raised_attach,
+        attach_client.attach_stream(CALL_ID, after="2.0"),
+    ):
+        pass
+    assert isinstance(raised_attach.value.cause, error_type)
+    assert raised_attach.value.idempotency_key is None
+    assert raised_attach.value.call_id == CALL_ID
+    assert raised_attach.value.cursor == "2.0"
+
+
+def test_pre_header_other_transport_errors_stay_transport_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    client = make_client(handler)
+    with pytest.raises(TransportError) as raised, client.stream_call(minimal_request()):
+        pass
+    assert type(raised.value) is TransportError
 
 
 def test_stream_call_credentials_override_client_default() -> None:
@@ -627,6 +887,144 @@ def test_async_stream_call_decodes_events_result_and_closes_without_delete() -> 
             assert [request.method for request in seen] == ["POST"]
         finally:
             await client.close()
+
+    run(scenario())
+
+
+def test_async_stream_interruptions_raise_stream_interrupted_error() -> None:
+    async def scenario() -> None:
+        p = payloads()
+        start = sse("call.start", p["call.start"], event_id="0.0").encode()
+        eof_client = make_async_client(lambda request: httpx.Response(200, content=start))
+        try:
+            with pytest.raises(StreamInterruptedError) as raised:
+                async with eof_client.stream_call(
+                    minimal_request(), idempotency_key="key-1"
+                ) as stream:
+                    _ = [event async for event in stream]
+            assert raised.value.idempotency_key == "key-1"
+            assert raised.value.call_id == CALL_ID
+            assert raised.value.cursor == "0.0"
+        finally:
+            await eof_client.close()
+
+        tracked = TrackingAsyncStream([start], error=httpx.ReadError("connection reset"))
+        reset_client = make_async_client(lambda request: httpx.Response(200, stream=tracked))
+        try:
+            with pytest.raises(StreamInterruptedError) as raised_reset:
+                async with reset_client.stream_call(minimal_request()) as stream:
+                    _ = [event async for event in stream]
+            assert isinstance(raised_reset.value.cause, httpx.ReadError)
+            assert raised_reset.value.call_id == CALL_ID
+            assert raised_reset.value.cursor == "0.0"
+            assert tracked.closed
+        finally:
+            await reset_client.close()
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError],
+)
+def test_async_pre_header_stream_errors_raise_stream_interrupted(
+    error_type: type[httpx.HTTPError],
+) -> None:
+    async def scenario() -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise error_type("pre-header failure", request=request)
+
+        client = make_async_client(handler)
+        try:
+            with pytest.raises(StreamInterruptedError) as raised:
+                async with client.stream_call(minimal_request(), idempotency_key="key-1"):
+                    pass
+            assert isinstance(raised.value.cause, error_type)
+            assert raised.value.idempotency_key == "key-1"
+            assert raised.value.call_id is None
+            assert raised.value.cursor is None
+
+            attach_client = make_async_client(handler)
+            try:
+                with pytest.raises(StreamInterruptedError) as raised_attach:
+                    async with attach_client.attach_stream(CALL_ID, after="2.0"):
+                        pass
+                assert isinstance(raised_attach.value.cause, error_type)
+                assert raised_attach.value.idempotency_key is None
+                assert raised_attach.value.call_id == CALL_ID
+                assert raised_attach.value.cursor == "2.0"
+            finally:
+                await attach_client.close()
+        finally:
+            await client.close()
+
+    run(scenario())
+
+
+def test_async_pre_header_other_transport_errors_stay_transport_error() -> None:
+    async def scenario() -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused", request=request)
+
+        client = make_async_client(handler)
+        try:
+            with pytest.raises(TransportError) as raised:
+                async with client.stream_call(minimal_request()):
+                    pass
+            assert type(raised.value) is TransportError
+        finally:
+            await client.close()
+
+    run(scenario())
+
+
+def test_async_stream_call_aclose_wakes_read_with_closed_error() -> None:
+    async def scenario() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class BlockingStream(httpx.AsyncByteStream):
+            closed = False
+
+            async def __aiter__(self):
+                yield sse("call.start", payloads()["call.start"], event_id="0.0").encode()
+                started.set()
+                await release.wait()
+                raise httpx.ReadError("connection reset")
+
+            async def aclose(self) -> None:
+                self.closed = True
+                release.set()
+
+        tracked = BlockingStream()
+        client = make_async_client(lambda request: httpx.Response(200, stream=tracked))
+        stream = client.stream_call(minimal_request(), idempotency_key="key-1")
+        outcomes: list[BaseException] = []
+
+        async def consume() -> None:
+            try:
+                async with stream:
+                    async for _event in stream:
+                        pass
+            except BaseException as exc:
+                outcomes.append(exc)
+
+        try:
+            task = asyncio.create_task(consume())
+            await asyncio.wait_for(started.wait(), timeout=5)
+            await stream.aclose()
+            await asyncio.wait_for(task, timeout=5)
+        finally:
+            await client.close()
+        assert tracked.closed
+        assert len(outcomes) == 1
+        error = outcomes[0]
+        assert isinstance(error, RuntimeError)
+        assert str(error) == "stream is closed"
+        assert error.idempotency_key == "key-1"
+        assert error.call_id == CALL_ID
+        assert error.cursor == "0.0"
 
     run(scenario())
 

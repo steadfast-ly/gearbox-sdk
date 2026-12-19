@@ -52,6 +52,7 @@ from gearbox.errors import (
     GearboxError,
     ResponseCapError,
     ResponseError,
+    StreamInterruptedError,
     TransportError,
     WaitTimeoutError,
     decode_problem_payload,
@@ -230,6 +231,12 @@ def _stream_timeout(timeout: httpx.Timeout | float | None) -> httpx.Timeout:
         return httpx.Timeout(connect=None, read=STREAM_READ_TIMEOUT, write=None, pool=None)
     value = float(timeout)
     return httpx.Timeout(connect=value, read=STREAM_READ_TIMEOUT, write=value, pool=value)
+
+
+def _restore_stream_read_timeout(request: httpx.Request) -> None:
+    timeouts = request.extensions.get("timeout")
+    if isinstance(timeouts, dict):
+        timeouts["read"] = STREAM_READ_TIMEOUT
 
 
 def _format_time(value: datetime | date | str) -> str:
@@ -762,8 +769,16 @@ class Client(_BaseClient):
         *,
         idempotency_key: str | None = None,
         credentials: Mapping[str, Credential] | Credentials | None = None,
+        deadline_at: float | None = None,
     ) -> CallStream:
-        """Open a stream for a Call; the request is sent when the stream is entered."""
+        """Open a stream for a Call; the request is sent when the stream is entered.
+
+        ``deadline_at`` is an absolute ``time.monotonic()`` instant that bounds
+        opening the stream (connect, write and response headers); the body read
+        keeps the 45-second idle bound. For a total deadline use ``abort()``
+        (sync) or ``asyncio.timeout`` with ``aclose()`` (async); ``None`` means
+        no deadline.
+        """
         key = idempotency_key or new_idempotency_key()
         try:
             model = _coerce_request(request).model_copy(
@@ -786,7 +801,7 @@ class Client(_BaseClient):
                 extra=extra,
                 accept="text/event-stream",
             )
-            return self._stream_response("POST", url, body, headers)
+            return self._stream_response("POST", url, body, headers, deadline_at=deadline_at)
 
         return CallStream(
             open_response,
@@ -796,8 +811,21 @@ class Client(_BaseClient):
             max_response_bytes=self._max_response_bytes,
         )
 
-    def attach_stream(self, call_id: str, *, after: str | None = None) -> CallStream:
-        """Attach to an existing Call's stream, resuming after a cursor when given."""
+    def attach_stream(
+        self,
+        call_id: str,
+        *,
+        after: str | None = None,
+        deadline_at: float | None = None,
+    ) -> CallStream:
+        """Attach to an existing Call's stream, resuming after a cursor when given.
+
+        ``deadline_at`` is an absolute ``time.monotonic()`` instant that bounds
+        opening the stream (connect, write and response headers); the body read
+        keeps the 45-second idle bound. For a total deadline use ``abort()``
+        (sync) or ``asyncio.timeout`` with ``aclose()`` (async); ``None`` means
+        no deadline.
+        """
         url = self._url("v1", "calls", call_id, "events")
         cursor = after if after else None
         extra = {"Last-Event-ID": cursor} if cursor else None
@@ -811,7 +839,7 @@ class Client(_BaseClient):
                 extra=extra,
                 accept="text/event-stream",
             )
-            return self._stream_response("GET", url, None, headers)
+            return self._stream_response("GET", url, None, headers, deadline_at=deadline_at)
 
         return CallStream(
             open_response,
@@ -827,16 +855,20 @@ class Client(_BaseClient):
         url: str,
         body: bytes | None,
         headers: Mapping[str, str],
+        *,
+        deadline_at: float | None = None,
     ) -> httpx.Response:
         request = self._http.build_request(
             method,
             url,
             content=body,
             headers=headers,
-            timeout=_stream_timeout(self._timeout),
+            timeout=_cap_timeout(_stream_timeout(self._timeout), deadline_at),
         )
         try:
             response = self._http.send(request, stream=True)
+        except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+            raise StreamInterruptedError(f"{method} {url}: {exc}", cause=exc) from exc
         except httpx.HTTPError as exc:
             raise TransportError(f"{method} {url}: {exc}", cause=exc) from exc
         if response.status_code != HTTPStatus.OK:
@@ -845,6 +877,7 @@ class Client(_BaseClient):
                 raise self._problem(error_response)
             finally:
                 response.close()
+        _restore_stream_read_timeout(request)
         return response
 
     def get_call(
@@ -1348,8 +1381,16 @@ class AsyncClient(_BaseClient):
         *,
         idempotency_key: str | None = None,
         credentials: Mapping[str, Credential] | Credentials | None = None,
+        deadline_at: float | None = None,
     ) -> AsyncCallStream:
-        """Open a stream for a Call; the request is sent when the stream is entered."""
+        """Open a stream for a Call; the request is sent when the stream is entered.
+
+        ``deadline_at`` is an absolute ``time.monotonic()`` instant that bounds
+        opening the stream (connect, write and response headers); the body read
+        keeps the 45-second idle bound. For a total deadline use ``abort()``
+        (sync) or ``asyncio.timeout`` with ``aclose()`` (async); ``None`` means
+        no deadline.
+        """
         key = idempotency_key or new_idempotency_key()
         try:
             model = _coerce_request(request).model_copy(
@@ -1372,7 +1413,7 @@ class AsyncClient(_BaseClient):
                 extra=extra,
                 accept="text/event-stream",
             )
-            return await self._stream_response("POST", url, body, headers)
+            return await self._stream_response("POST", url, body, headers, deadline_at=deadline_at)
 
         return AsyncCallStream(
             open_response,
@@ -1382,8 +1423,21 @@ class AsyncClient(_BaseClient):
             max_response_bytes=self._max_response_bytes,
         )
 
-    def attach_stream(self, call_id: str, *, after: str | None = None) -> AsyncCallStream:
-        """Attach to an existing Call's stream, resuming after a cursor when given."""
+    def attach_stream(
+        self,
+        call_id: str,
+        *,
+        after: str | None = None,
+        deadline_at: float | None = None,
+    ) -> AsyncCallStream:
+        """Attach to an existing Call's stream, resuming after a cursor when given.
+
+        ``deadline_at`` is an absolute ``time.monotonic()`` instant that bounds
+        opening the stream (connect, write and response headers); the body read
+        keeps the 45-second idle bound. For a total deadline use ``abort()``
+        (sync) or ``asyncio.timeout`` with ``aclose()`` (async); ``None`` means
+        no deadline.
+        """
         url = self._url("v1", "calls", call_id, "events")
         cursor = after if after else None
         extra = {"Last-Event-ID": cursor} if cursor else None
@@ -1397,7 +1451,7 @@ class AsyncClient(_BaseClient):
                 extra=extra,
                 accept="text/event-stream",
             )
-            return await self._stream_response("GET", url, None, headers)
+            return await self._stream_response("GET", url, None, headers, deadline_at=deadline_at)
 
         return AsyncCallStream(
             open_response,
@@ -1413,16 +1467,20 @@ class AsyncClient(_BaseClient):
         url: str,
         body: bytes | None,
         headers: Mapping[str, str],
+        *,
+        deadline_at: float | None = None,
     ) -> httpx.Response:
         request = self._http.build_request(
             method,
             url,
             content=body,
             headers=headers,
-            timeout=_stream_timeout(self._timeout),
+            timeout=_cap_timeout(_stream_timeout(self._timeout), deadline_at),
         )
         try:
             response = await self._http.send(request, stream=True)
+        except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+            raise StreamInterruptedError(f"{method} {url}: {exc}", cause=exc) from exc
         except httpx.HTTPError as exc:
             raise TransportError(f"{method} {url}: {exc}", cause=exc) from exc
         if response.status_code != HTTPStatus.OK:
@@ -1448,6 +1506,7 @@ class AsyncClient(_BaseClient):
                 raise self._problem(error_response)
             finally:
                 await response.aclose()
+        _restore_stream_read_timeout(request)
         return response
 
     async def get_call(

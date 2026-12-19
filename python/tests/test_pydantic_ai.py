@@ -2,19 +2,27 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
+import threading
+import time
+from contextlib import suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import httpx
 import pytest
 from pydantic import BaseModel
-from pydantic_ai import NativeOutput, PromptedOutput
+from pydantic_ai import AgentRunResultEvent, NativeOutput, PromptedOutput
 from pydantic_ai.messages import (
     AudioUrl,
     BinaryContent,
     DocumentUrl,
     ImageUrl,
     ModelRequest,
+    PartEndEvent,
+    PartStartEvent,
     TextContent,
+    TextPart,
     ToolReturnPart,
     UploadedFile,
     UserPromptPart,
@@ -25,7 +33,9 @@ from pydantic_ai.settings import ModelSettings, ToolOrOutput
 from pydantic_ai.tools import ToolDefinition
 
 from gearbox import (
+    AsyncClient,
     Call,
+    Client,
     ContentBlockType,
     NamedToolChoice,
     NotFoundError,
@@ -36,7 +46,9 @@ from gearbox.pydantic_ai import GearboxModel, _output_schema, _tool_choice, make
 
 from .conftest import (
     CALL_ID,
+    Handler,
     call_payload,
+    make_async_client,
     make_client,
     minimal_request,
     problem_payload,
@@ -63,6 +75,270 @@ USAGE = {
 
 def body_of(request: httpx.Request) -> dict[str, Any]:
     return json.loads(request.content)
+
+
+def sse(event: str, payload: dict[str, Any], *, event_id: str | None = None) -> str:
+    lines = [f"event: {event}"]
+    if event_id is not None:
+        lines.append(f"id: {event_id}")
+    lines.append("data: " + json.dumps(payload, separators=(",", ":")))
+    return "\n".join(lines) + "\n\n"
+
+
+def call_start(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "type": "call.start",
+        "id": CALL_ID,
+        "state": "running",
+        "resolved": call_payload()["resolved"],
+        "flags": [],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def call_end(state: str = "succeeded", **overrides: Any) -> dict[str, Any]:
+    return {**call_payload(state, **overrides), "type": "call.end"}
+
+
+def succeeded_stream(text: str = "hello") -> str:
+    return sse("call.start", call_start(), event_id="0.0") + sse(
+        "call.end",
+        call_end(
+            content=[{"type": "text", "text": text}],
+            stop_reason="end_turn",
+            usage=USAGE,
+        ),
+    )
+
+
+def failed_stream() -> str:
+    return sse("call.start", call_start(), event_id="0.0") + sse(
+        "call.end",
+        call_end(
+            "failed",
+            error=problem_payload("policy_denied", 403),
+            usage=USAGE,
+        ),
+    )
+
+
+class BlockingSyncStream(httpx.SyncByteStream):
+    def __init__(self, first: bytes) -> None:
+        self._first = first
+        self._release = threading.Event()
+        self.blocked = threading.Event()
+        self.closed = False
+
+    def __iter__(self):
+        if self._first:
+            yield self._first
+        self.blocked.set()
+        self._release.wait(timeout=5)
+
+    def close(self) -> None:
+        self.closed = True
+        self._release.set()
+
+
+class StalledSyncStream(httpx.SyncByteStream):
+    def __init__(self) -> None:
+        self._release = threading.Event()
+        self.started = threading.Event()
+        self.closed = False
+
+    def __iter__(self):
+        self.started.set()
+        self._release.wait(timeout=5)
+        yield b""
+
+    def close(self) -> None:
+        self.closed = True
+        self._release.set()
+
+
+class BlockingAsyncStream(httpx.AsyncByteStream):
+    def __init__(self, first: bytes) -> None:
+        self._first = first
+        self._release = asyncio.Event()
+        self.blocked = asyncio.Event()
+        self.closed = False
+
+    async def __aiter__(self):
+        if self._first:
+            yield self._first
+        self.blocked.set()
+        await self._release.wait()
+
+    async def aclose(self) -> None:
+        self.closed = True
+        self._release.set()
+
+
+class StalledAsyncStream(httpx.AsyncByteStream):
+    def __init__(self) -> None:
+        self._release = asyncio.Event()
+        self.started = asyncio.Event()
+        self.closed = False
+
+    async def __aiter__(self):
+        self.started.set()
+        await self._release.wait()
+        yield b""
+
+    async def aclose(self) -> None:
+        self.closed = True
+        self._release.set()
+
+
+class DelayedSyncStream(httpx.SyncByteStream):
+    def __init__(self, before: bytes, after: bytes, delay: float) -> None:
+        self._before = before
+        self._after = after
+        self._delay = delay
+
+    def __iter__(self):
+        yield self._before
+        time.sleep(self._delay)
+        yield self._after
+
+
+class DelayedAsyncStream(httpx.AsyncByteStream):
+    def __init__(self, before: bytes, after: bytes, delay: float) -> None:
+        self._before = before
+        self._after = after
+        self._delay = delay
+
+    async def __aiter__(self):
+        yield self._before
+        await asyncio.sleep(self._delay)
+        yield self._after
+
+
+class StallingStreamServer:
+    def __init__(self, first_event: bytes, *, stall_headers: bool = False) -> None:
+        self._first_event = first_event
+        self._stall_headers = stall_headers
+        self._posts = 0
+        self.closed = threading.Event()
+        self.methods: list[str] = []
+        self._connections: list[socket.socket] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, _format: str, *args: Any) -> None:
+                pass
+
+            def setup(self) -> None:
+                super().setup()
+                outer._connections.append(self.connection)
+
+            def do_POST(self) -> None:
+                outer.methods.append("POST")
+                outer._posts += 1
+                length = int(self.headers.get("content-length", "0"))
+                self.rfile.read(length)
+                if outer._stall_headers:
+                    if outer._posts == 1:
+                        self.connection.settimeout(3.0)
+                        try:
+                            while self.connection.recv(1):
+                                pass
+                        except OSError:
+                            pass
+                        self.close_connection = True
+                        outer.closed.set()
+                        return
+                    body = outer._first_event
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                chunk = outer._first_event
+                self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                self.wfile.flush()
+                self.connection.settimeout(3.0)
+                try:
+                    while self.connection.recv(1):
+                        pass
+                except OSError:
+                    pass
+                self.close_connection = True
+                outer.closed.set()
+
+            def do_DELETE(self) -> None:
+                outer.methods.append("DELETE")
+                body = json.dumps(call_payload("cancelled")).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                self.close_connection = True
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def __enter__(self) -> StallingStreamServer:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        for connection in self._connections:
+            with suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
+            with suppress(OSError):
+                connection.close()
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=2)
+
+
+def make_stream_client(kind: str, handler: Handler) -> Client | AsyncClient:
+    return make_client(handler) if kind == "sync" else make_async_client(handler)
+
+
+async def close_stream_client(client: Client | AsyncClient) -> None:
+    if isinstance(client, AsyncClient):
+        await client.close()
+
+
+def blocking_stream(kind: str, first: bytes) -> BlockingSyncStream | BlockingAsyncStream:
+    if kind == "sync":
+        return BlockingSyncStream(first)
+    return BlockingAsyncStream(first)
+
+
+def stalled_stream(kind: str) -> StalledSyncStream | StalledAsyncStream:
+    if kind == "sync":
+        return StalledSyncStream()
+    return StalledAsyncStream()
+
+
+def delayed_stream(
+    kind: str, before: bytes, after: bytes, delay: float
+) -> DelayedSyncStream | DelayedAsyncStream:
+    if kind == "sync":
+        return DelayedSyncStream(before, after, delay)
+    return DelayedAsyncStream(before, after, delay)
+
+
+async def wait_for_event(event: Any, kind: str) -> None:
+    if kind == "async":
+        await asyncio.wait_for(event.wait(), timeout=2)
+        return
+    await asyncio.wait_for(asyncio.to_thread(event.wait, 2), timeout=3)
 
 
 def test_text_answer() -> None:
@@ -200,13 +476,524 @@ def test_make_agent_disables_output_retries() -> None:
     assert with_int_retries._max_output_retries == 0
 
 
-def test_request_stream_raises_a_clear_error() -> None:
-    model = GearboxModel(make_client(lambda request: httpx.Response(200)), "claude")
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_succeeded_counts_usage_once(kind: str) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, content=succeeded_stream("hello").encode())
 
     async def scenario() -> None:
-        with pytest.raises(NotImplementedError, match="does not support streaming"):
-            async with model.request_stream([], None, ModelRequestParameters()):
-                pass
+        client = make_stream_client(kind, handler)
+        try:
+            agent = make_agent(GearboxModel(client, "claude"))
+            async with agent.run_stream("hi") as result:
+                output = await result.get_output()
+                usage = result.usage
+            assert output == "hello"
+            assert usage.input_tokens == 10, "usage must be counted once from call.end"
+            assert usage.cache_read_tokens == 5
+            assert usage.output_tokens == 2
+            assert usage.requests == 1
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+    assert len(seen) == 1
+    assert seen[0].method == "POST"
+    assert body_of(seen[0])["delivery"] == "stream"
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_failed_call_raises_the_mapped_error(kind: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=failed_stream().encode())
+
+    async def scenario() -> None:
+        client = make_stream_client(kind, handler)
+        try:
+            agent = make_agent(GearboxModel(client, "claude"))
+            with pytest.raises(PolicyDeniedError) as raised:
+                async with agent.run_stream("hi") as result:
+                    await result.get_output()
+            assert raised.value.call_id == CALL_ID
+            assert raised.value.idempotency_key
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_detached_reattaches_with_cursor(kind: str) -> None:
+    seen: list[httpx.Request] = []
+    detached = (
+        sse("call.start", call_start(), event_id="0.0")
+        + sse(
+            "attempt.start",
+            {
+                "type": "attempt.start",
+                "number": 1,
+                "purpose": "initial",
+                "rung": 0,
+                "deployment": "d1",
+            },
+            event_id="1.0",
+        )
+        + sse("call.detached", {**call_payload("running"), "type": "call.detached"})
+    )
+    attached = sse("call.start", call_start()) + sse(
+        "call.end",
+        call_end(
+            content=[{"type": "text", "text": "reattached"}],
+            stop_reason="end_turn",
+            usage=USAGE,
+        ),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST":
+            return httpx.Response(200, content=detached.encode())
+        return httpx.Response(200, content=attached.encode())
+
+    async def scenario() -> None:
+        client = make_stream_client(kind, handler)
+        try:
+            agent = make_agent(GearboxModel(client, "claude"))
+            async with agent.run_stream("hi") as result:
+                assert await result.get_output() == "reattached"
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+    assert [request.method for request in seen] == ["POST", "GET"]
+    assert seen[1].url.path == f"/v1/calls/{CALL_ID}/events"
+    assert seen[1].headers["last-event-id"] == "1.0"
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_deadline_across_reattach_uses_original_deadline(kind: str) -> None:
+    seen: list[httpx.Request] = []
+    detached = delayed_stream(
+        kind,
+        sse("call.start", call_start(), event_id="0.0").encode(),
+        sse("call.detached", {**call_payload("running"), "type": "call.detached"}).encode(),
+        0.4,
+    )
+    stalled = blocking_stream(kind, sse("call.start", call_start()).encode())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST":
+            return httpx.Response(200, stream=detached)
+        if request.method == "GET":
+            return httpx.Response(200, stream=stalled)
+        return httpx.Response(200, json=call_payload("cancelled"))
+
+    async def scenario() -> None:
+        client = make_stream_client(kind, handler)
+        try:
+            agent = make_agent(GearboxModel(client, "claude", deadline=0.6))
+            started = time.monotonic()
+            with pytest.raises(WaitTimeoutError) as raised:
+                async with agent.run_stream("hi") as result:
+                    await result.get_output()
+            elapsed = time.monotonic() - started
+            assert raised.value.call_id == CALL_ID
+            assert raised.value.idempotency_key
+            assert stalled.closed
+            assert 0.5 <= elapsed < 0.85, "the re-attach must keep the original deadline"
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+    assert [request.method for request in seen] == ["POST", "GET", "DELETE"]
+    assert seen[2].url.path == f"/v1/calls/{CALL_ID}"
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_open_token_timeout_before_deadline_propagates(kind: str) -> None:
+    seen: list[httpx.Request] = []
+    token_calls = 0
+
+    def token() -> str:
+        nonlocal token_calls
+        token_calls += 1
+        if token_calls == 1:
+            raise TimeoutError("token source timed out")
+        return "test-token"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST":
+            return httpx.Response(200, content=sse("call.start", call_start()).encode())
+        return httpx.Response(200, json=call_payload("cancelled"))
+
+    async def scenario() -> None:
+        client = (
+            make_client(handler, token=token)
+            if kind == "sync"
+            else make_async_client(handler, token=token)
+        )
+        try:
+            agent = make_agent(GearboxModel(client, "claude", deadline=10.0))
+            with pytest.raises(TimeoutError, match="token source timed out"):
+                async with agent.run_stream("hi") as result:
+                    await result.get_output()
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+    assert seen == [], "a token TimeoutError before the deadline must not re-POST or DELETE"
+    assert token_calls == 1
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_events_replay_the_terminal_answer(kind: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=succeeded_stream("hello").encode())
+
+    async def scenario() -> None:
+        client = make_stream_client(kind, handler)
+        try:
+            agent = make_agent(GearboxModel(client, "claude"))
+            events: list[Any] = []
+            async with agent.run_stream_events("hi") as stream:
+                async for event in stream:
+                    events.append(event)
+            starts = [event for event in events if isinstance(event, PartStartEvent)]
+            ends = [event for event in events if isinstance(event, PartEndEvent)]
+            assert starts, "replay_events=True must yield PartStartEvent"
+            assert ends, "replay_events=True must yield PartEndEvent"
+            texts = [
+                event.part.content for event in (*starts, *ends) if isinstance(event.part, TextPart)
+            ]
+            assert "hello" in texts
+            result_event = next(event for event in events if isinstance(event, AgentRunResultEvent))
+            assert result_event.result.output == "hello"
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+
+
+def test_sync_stream_deadline_shuts_down_a_stalled_socket() -> None:
+    first = sse("call.start", call_start(), event_id="0.0").encode()
+    with StallingStreamServer(first) as server:
+        client = Client(
+            server.url,
+            "test-token",
+            backoff=0.001,
+            max_backoff=0.001,
+            poll=0.001,
+            max_poll=0.002,
+        )
+        client._sleep = lambda _delay: None
+        client._rand = lambda: 0.5
+        try:
+            agent = make_agent(GearboxModel(client, "claude", deadline=0.3))
+            started = time.monotonic()
+
+            async def scenario() -> None:
+                async with agent.run_stream("hi") as result:
+                    await result.get_output()
+
+            with pytest.raises(WaitTimeoutError) as raised:
+                run(scenario())
+            elapsed = time.monotonic() - started
+            assert raised.value.call_id == CALL_ID
+            assert raised.value.idempotency_key
+            assert elapsed < 2.0, "the deadline must end the run promptly"
+            assert server.closed.wait(timeout=1.5), "the stalled socket must be shut down"
+        finally:
+            client.close()
+    assert server.methods == ["POST", "DELETE"]
+
+
+def test_sync_stream_deadline_bounds_a_stalled_open() -> None:
+    first = sse("call.start", call_start(), event_id="0.0").encode()
+    with StallingStreamServer(first, stall_headers=True) as server:
+        client = Client(
+            server.url,
+            "test-token",
+            backoff=0.001,
+            max_backoff=0.001,
+            poll=0.001,
+            max_poll=0.002,
+        )
+        client._sleep = lambda _delay: None
+        client._rand = lambda: 0.5
+        try:
+            agent = make_agent(GearboxModel(client, "claude", deadline=0.3))
+            started = time.monotonic()
+
+            async def scenario() -> None:
+                async with agent.run_stream("hi") as result:
+                    await result.get_output()
+
+            with pytest.raises(WaitTimeoutError) as raised:
+                run(scenario())
+            elapsed = time.monotonic() - started
+            assert raised.value.call_id == CALL_ID
+            assert raised.value.idempotency_key
+            assert elapsed < 2.0, "a stalled open must not outlive the deadline"
+            assert server.closed.wait(timeout=1.5), "the stalled open connection must close"
+        finally:
+            client.close()
+    assert server.methods == ["POST", "POST", "DELETE"]
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_503_attaches_with_call_id(kind: str) -> None:
+    seen: list[httpx.Request] = []
+    attached = sse("call.start", call_start()) + sse(
+        "call.end",
+        call_end(
+            content=[{"type": "text", "text": "attached"}],
+            stop_reason="end_turn",
+            usage=USAGE,
+        ),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST":
+            return problem_response(
+                "unavailable",
+                503,
+                headers={"location": f"/v1/calls/{CALL_ID}"},
+                call_id=CALL_ID,
+            )
+        return httpx.Response(200, content=attached.encode())
+
+    async def scenario() -> None:
+        client = make_stream_client(kind, handler)
+        try:
+            agent = make_agent(GearboxModel(client, "claude"))
+            async with agent.run_stream("hi") as result:
+                assert await result.get_output() == "attached"
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+    assert [request.method for request in seen] == ["POST", "GET"]
+    assert seen[1].url.path == f"/v1/calls/{CALL_ID}/events"
+    assert "last-event-id" not in seen[1].headers
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_deadline_before_call_start_reposts_key_and_deletes(kind: str) -> None:
+    seen: list[httpx.Request] = []
+    stalled = stalled_stream(kind)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST":
+            if sum(1 for item in seen if item.method == "POST") == 1:
+                return httpx.Response(200, stream=stalled)
+            return httpx.Response(200, content=sse("call.start", call_start()).encode())
+        return httpx.Response(200, json=call_payload("cancelled"))
+
+    async def scenario() -> None:
+        client = make_stream_client(kind, handler)
+        try:
+            model = GearboxModel(client, "claude", deadline=0.2)
+            agent = make_agent(model)
+            with pytest.raises(WaitTimeoutError) as raised:
+                async with agent.run_stream("hi") as result:
+                    await result.get_output()
+            assert raised.value.call_id == CALL_ID
+            assert raised.value.idempotency_key
+            assert stalled.closed
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+    posts = [request for request in seen if request.method == "POST"]
+    assert len(posts) == 2, "a deadline before call.start re-POSTs with the same key"
+    assert posts[0].headers["idempotency-key"] == posts[1].headers["idempotency-key"]
+    deletes = [request for request in seen if request.method == "DELETE"]
+    assert len(deletes) == 1
+    assert deletes[0].url.path == f"/v1/calls/{CALL_ID}"
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_deadline_after_call_start_closes_and_deletes_once(kind: str) -> None:
+    seen: list[httpx.Request] = []
+    blocking = blocking_stream(kind, sse("call.start", call_start(), event_id="0.0").encode())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST":
+            return httpx.Response(200, stream=blocking)
+        return httpx.Response(200, json=call_payload("cancelled"))
+
+    async def scenario() -> None:
+        client = make_stream_client(kind, handler)
+        try:
+            model = GearboxModel(client, "claude", deadline=0.2)
+            agent = make_agent(model)
+            with pytest.raises(WaitTimeoutError) as raised:
+                async with agent.run_stream("hi") as result:
+                    await result.get_output()
+            assert raised.value.call_id == CALL_ID
+            assert raised.value.idempotency_key
+            assert blocking.blocked.is_set(), "call.start must be observed before the deadline"
+            assert blocking.closed
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+    assert [request.method for request in seen] == ["POST", "DELETE"]
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_cancellation_after_call_start_deletes_once(kind: str) -> None:
+    seen: list[httpx.Request] = []
+    blocking = blocking_stream(kind, sse("call.start", call_start(), event_id="0.0").encode())
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST":
+            return httpx.Response(200, stream=blocking)
+        return httpx.Response(200, json=call_payload("cancelled"))
+
+    async def scenario() -> None:
+        client = make_stream_client(kind, handler)
+        try:
+            agent = make_agent(GearboxModel(client, "claude", deadline=10.0))
+
+            async def consume() -> None:
+                async with agent.run_stream("hi") as result:
+                    await result.get_output()
+
+            task = asyncio.create_task(consume())
+            await wait_for_event(blocking.blocked, kind)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert blocking.closed
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+    assert [request.method for request in seen] == ["POST", "DELETE"]
+
+
+@pytest.mark.parametrize("kind", ["sync", "async"])
+def test_stream_cancellation_before_call_start_reposts_key_and_deletes(kind: str) -> None:
+    seen: list[httpx.Request] = []
+    stalled = stalled_stream(kind)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "POST":
+            if sum(1 for item in seen if item.method == "POST") == 1:
+                return httpx.Response(200, stream=stalled)
+            return httpx.Response(200, content=sse("call.start", call_start()).encode())
+        return httpx.Response(200, json=call_payload("cancelled"))
+
+    async def scenario() -> None:
+        client = make_stream_client(kind, handler)
+        try:
+            agent = make_agent(GearboxModel(client, "claude", deadline=10.0))
+
+            async def consume() -> None:
+                async with agent.run_stream("hi") as result:
+                    await result.get_output()
+
+            task = asyncio.create_task(consume())
+            await wait_for_event(stalled.started, kind)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert stalled.closed
+        finally:
+            await close_stream_client(client)
+
+    run(scenario())
+    posts = [request for request in seen if request.method == "POST"]
+    assert len(posts) == 2
+    assert posts[0].headers["idempotency-key"] == posts[1].headers["idempotency-key"]
+    deletes = [request for request in seen if request.method == "DELETE"]
+    assert len(deletes) == 1
+    assert deletes[0].url.path == f"/v1/calls/{CALL_ID}"
+
+
+def test_stream_cleanup_bounds_a_stalled_delete() -> None:
+    class StalledDelete(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            assert request.method == "DELETE"
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    async def scenario() -> None:
+        client = AsyncClient("https://gearbox", "test-token", transport=StalledDelete())
+        try:
+            model = GearboxModel(client, "claude")
+            cleanup = asyncio.create_task(client.cancel_call(CALL_ID))
+            await asyncio.sleep(0)
+            started = time.monotonic()
+            await asyncio.wait_for(model._await_cleanup(cleanup, 0.1), timeout=1.0)
+            elapsed = time.monotonic() - started
+            assert elapsed < 0.5, "a stalled DELETE must not outlive the cleanup budget"
+            with suppress(asyncio.CancelledError):
+                await cleanup
+            assert cleanup.cancelled()
+        finally:
+            await client.close()
+
+    run(scenario())
+
+
+def test_await_cleanup_reraises_cancel_after_cleanup_finishes() -> None:
+    async def scenario() -> None:
+        client = make_async_client(lambda request: httpx.Response(200, json=call_payload()))
+        try:
+            model = GearboxModel(client, "claude")
+            release = asyncio.Event()
+            finished = False
+
+            async def cleanup_work() -> None:
+                nonlocal finished
+                await release.wait()
+                finished = True
+
+            cleanup = asyncio.create_task(cleanup_work())
+            waiter = asyncio.create_task(model._await_cleanup(cleanup, 5.0))
+            await asyncio.sleep(0)
+            waiter.cancel()
+            await asyncio.sleep(0.01)
+            assert not waiter.done(), "cleanup must finish before the cancel is re-raised"
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            assert finished
+            assert cleanup.done() and not cleanup.cancelled()
+        finally:
+            await client.close()
+
+    run(scenario())
+
+
+def test_await_cleanup_reraises_cancel_after_budget_expires() -> None:
+    async def scenario() -> None:
+        client = make_async_client(lambda request: httpx.Response(200, json=call_payload()))
+        try:
+            model = GearboxModel(client, "claude")
+            cleanup = asyncio.create_task(asyncio.Event().wait())
+            waiter = asyncio.create_task(model._await_cleanup(cleanup, 0.05))
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            with suppress(asyncio.CancelledError):
+                await cleanup
+            assert cleanup.cancelled()
+        finally:
+            await client.close()
 
     run(scenario())
 
