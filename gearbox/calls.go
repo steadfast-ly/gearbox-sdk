@@ -48,6 +48,9 @@ func (c *Client) CreateCall(ctx context.Context, req *CallRequest, opts ...CallO
 	if req == nil {
 		return nil, errors.New("gearbox: nil CallRequest")
 	}
+	if req.Delivery != nil && *req.Delivery == CallRequestDeliveryStream {
+		return nil, ErrStreamDelivery
+	}
 	var o callOptions
 	for _, opt := range opts {
 		if opt != nil {

@@ -2,6 +2,7 @@ package gearbox
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,42 @@ import (
 	"time"
 
 	"github.com/steadfast-ly/gearbox-sdk/internal/gen"
+)
+
+// StreamError is an error raised while opening or reading a stream. It carries
+// the key, Call id and last cursor so the caller can replay or re-attach.
+type StreamError struct {
+	Err            error
+	IdempotencyKey string
+	CallID         string
+	Cursor         string
+}
+
+// Error renders the stream error and its identifiers.
+func (e *StreamError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	if e.IdempotencyKey == "" && e.CallID == "" && e.Cursor == "" {
+		return fmt.Sprintf("gearbox: stream: %v", e.Err)
+	}
+	return fmt.Sprintf("gearbox: stream: %v (idempotency key %q, call %q, cursor %q)", e.Err, e.IdempotencyKey, e.CallID, e.Cursor)
+}
+
+// Unwrap returns the underlying cause.
+func (e *StreamError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// Errors local to the streaming and stream-delivery paths.
+var (
+	ErrStreamDelivery      = errors.New("gearbox: delivery stream needs StreamCall")
+	ErrStreamUsed          = errors.New("gearbox: stream already used")
+	ErrStreamInterrupted   = errors.New("gearbox: stream interrupted before a terminal event")
+	ErrStreamEventTooLarge = errors.New("gearbox: stream event exceeds the configured limit")
 )
 
 // ProblemBaseURI is the documentation root the contract's problem type URIs
