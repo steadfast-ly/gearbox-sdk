@@ -22,8 +22,8 @@ pick the section for your language.
 
 Install the Gearbox SDK for your language: the Go module
 `github.com/steadfast-ly/gearbox-sdk` (package `gearbox`), or the Python package
-`steadfast-gearbox` (import `gearbox`). Follow [Installing](installing.md) for
-the pinned versions.
+`steadfast-gearbox` (import `gearbox`). Follow [Installing](installing.md) to
+install a pinned release.
 
 ## 2. Set the connection settings
 
@@ -139,7 +139,7 @@ func main() {
 
 ```sh
 go mod init <module>   # fresh directory only; skip in an existing module
-go get github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713
+go get github.com/steadfast-ly/gearbox-sdk@v0.2.0
 go mod tidy
 go run .
 ```
@@ -153,7 +153,7 @@ instead of the pin.
 Install the package first (the pin is on [Installing](installing.md)):
 
 ```sh
-pip install "steadfast-gearbox @ git+https://github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713#subdirectory=python"
+pip install steadfast-gearbox==0.2.0
 ```
 
 The Python client has the same flow. `run` accepts the Call and waits for a

@@ -62,5 +62,5 @@ and [versioning](concepts/versioning.md).
 
 ## Install
 
-See [Installing](guides/installing.md) for the pinned-commit commands and the
-release commands that apply from the first release.
+See [Installing](guides/installing.md) for the release install commands and
+pinning an exact version.

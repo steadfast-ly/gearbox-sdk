@@ -1,8 +1,7 @@
 # Installing
 
-Gearbox SDK has no tagged release yet; install from this pinned commit.
-Release installs (`@vX.Y.Z`, PyPI `steadfast-gearbox`) apply from the first
-release.
+Install a released version and pin it exactly. Releases are tagged `vX.Y.Z`;
+pin a tag rather than a branch.
 
 ## Go
 
@@ -13,17 +12,17 @@ import "github.com/steadfast-ly/gearbox-sdk/gearbox"
 ```
 
 Then start the module in a fresh directory (skip the `go mod init` line in an
-existing module), fetch the pinned module, and tidy its dependencies:
+existing module), fetch the release module, and tidy its dependencies:
 
 ```sh
 go mod init <module>
-go get github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713
+go get github.com/steadfast-ly/gearbox-sdk@v0.2.0
 go mod tidy
 ```
 
 The code must import the SDK before `go mod tidy`: with no such import, `go mod
-tidy` removes the requirement, and a later tidy resolves the import to the
-branch tip instead of the pin.
+tidy` drops the requirement, and a later tidy resolves the import to the latest
+release instead of your pinned version.
 
 The module is `github.com/steadfast-ly/gearbox-sdk`. The client is the
 `gearbox` package; `internal/gen` is generated from the vendored contract and
@@ -34,7 +33,7 @@ against it needs nothing from a Gearbox installation. See
 ## Python
 
 ```sh
-pip install "steadfast-gearbox @ git+https://github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713#subdirectory=python"
+pip install steadfast-gearbox==0.2.0
 ```
 
 ```python
@@ -45,44 +44,25 @@ The Python examples import `httpx` directly for CA trust; `httpx` is a runtime
 dependency of `steadfast-gearbox`, so the install above provides it.
 
 Python 3.11 or newer. The pydantic-ai `Model` adapter is an optional extra
-from the same pinned commit:
+from the same release:
 
 ```sh
-pip install "steadfast-gearbox[pydantic-ai] @ git+https://github.com/steadfast-ly/gearbox-sdk@ec0427121e290111c591efa4e16841621798b713#subdirectory=python"
+pip install 'steadfast-gearbox[pydantic-ai]==0.2.0'
 ```
 
 See [the Python guide](python.md).
-
-## From a release (not available yet)
-
-Releases are tagged `vX.Y.Z`; pin a tag rather than a branch.
-
-### Go
-
-```sh
-go get github.com/steadfast-ly/gearbox-sdk@vX.Y.Z
-```
-
-### Python
-
-```sh
-pip install steadfast-gearbox
-```
-
-The pydantic-ai extra from a release is:
-
-```sh
-pip install 'steadfast-gearbox[pydantic-ai]'
-```
 
 ## Agent skill
 
 The site serves the skill file at
 https://steadfast-ly.github.io/gearbox-sdk/skill/SKILL.md and the OpenAPI
-document at https://steadfast-ly.github.io/gearbox-sdk/openapi.yaml, matching
-this page's pinned SDK. No tagged release exists yet: these URLs track the
-pinned pre-release SDK. After the first release, pin to the release tag
-instead of `main`.
+document at https://steadfast-ly.github.io/gearbox-sdk/openapi.yaml, built from
+`main`: these URLs track the latest `main`, which matches the latest release
+once the release is tagged. For a pinned copy, fetch from the release tag you
+install:
+
+- skill: https://raw.githubusercontent.com/steadfast-ly/gearbox-sdk/vX.Y.Z/skills/gearbox/SKILL.md
+- OpenAPI: https://raw.githubusercontent.com/steadfast-ly/gearbox-sdk/vX.Y.Z/api/openapi.yaml
 
 ```sh
 mkdir -p .claude/skills/gearbox
