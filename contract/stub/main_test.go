@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -52,6 +53,60 @@ func stubServer(t *testing.T, delay time.Duration) *httptest.Server {
 	srv := httptest.NewServer(newServer(delay).handler())
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func TestTLSListenerRecordsTLSForChatAndMessages(t *testing.T) {
+	certFile, keyFile, pool := writeTestCertificate(t)
+	s := newServer(time.Millisecond)
+	ln, err := newTLSListener("127.0.0.1:0", certFile, keyFile)
+	if err != nil {
+		t.Fatalf("newTLSListener: %v", err)
+	}
+	httpSrv := &http.Server{Handler: s.handler()}
+	go func() { _ = httpSrv.Serve(ln) }()
+	t.Cleanup(func() { _ = httpSrv.Close() })
+
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	requests := []struct {
+		route string
+		body  string
+	}{
+		{"/v1/chat/completions", `{"model":"contract-model","messages":[{"role":"user","content":"hello"}]}`},
+		{"/v1/messages", `{"model":"contract-model","messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`},
+	}
+	for _, tc := range requests {
+		resp, err := client.Post("https://"+ln.Addr().String()+tc.route, "application/json", strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatalf("post %s over TLS: %v", tc.route, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("post %s status = %d, want 200", tc.route, resp.StatusCode)
+		}
+	}
+
+	callsResp, err := client.Get("https://" + ln.Addr().String() + "/calls")
+	if err != nil {
+		t.Fatalf("get calls over TLS: %v", err)
+	}
+	defer callsResp.Body.Close()
+	var body struct {
+		Calls []record `json:"calls"`
+	}
+	if err := json.NewDecoder(callsResp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode calls: %v", err)
+	}
+	if len(body.Calls) != len(requests) {
+		t.Fatalf("calls = %d, want %d", len(body.Calls), len(requests))
+	}
+	for i, tc := range requests {
+		if body.Calls[i].Route != tc.route {
+			t.Errorf("call %d route = %q, want %q", i, body.Calls[i].Route, tc.route)
+		}
+		if !body.Calls[i].TLS {
+			t.Errorf("call %d (%s) tls = false, want true for a request over the TLS listener", i, tc.route)
+		}
+	}
 }
 
 func TestTextIsTheDefaultAnswer(t *testing.T) {

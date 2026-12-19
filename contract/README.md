@@ -37,8 +37,10 @@ The names in it are part of the interface: the suite calls Alias `contract`
 and the bulk Caller's queue depth is one. Stream cases use the interactive
 Caller `contract.stream`, which grants
 the family `stream-stub` and Alias `contract`; `contract-stream-anthropic`
-(`streaming: true`, `base_url` the stub root) is selected with a Selector
-naming `provider`.
+(`streaming: true`, `base_url` the stub root) and `contract-stream-bedrock`
+(`provider: bedrock`, `base_url` the stub's TLS listener,
+`https://127.0.0.1:8098`, with a `region` and synthetic `account`) are
+selected with a Selector naming `provider`.
 
 Environment requirements the fragment cannot satisfy by itself:
 
@@ -73,9 +75,9 @@ same time see each other's open Call and one of them fails with
 
 [`stub/`](stub) is a dependency-free Go program (the module is separate so
 `go build ./...` at the repository root does not see it). It serves an
-OpenAI-compatible chat-completions surface and records what it saw. It also
-serves the Anthropic Messages surface, streaming included. This is the whole
-contract; an implementation of it in any language is a valid stub.
+OpenAI-compatible chat-completions surface, the Anthropic Messages surface and
+the Bedrock Converse surface, streaming included, and records what it saw. This
+is the whole contract; an implementation of it in any language is a valid stub.
 
 ### `POST /v1/chat/completions`
 
@@ -146,8 +148,26 @@ delta (no retry headers); `STREAM_CUT:<id>` closes after the first delta with no
 completion marker; `STREAM_HOLD:<id>` holds after the first delta until
 `/release?marker=<id>`, request-context done, or the hold ceiling;
 `STREAM_PAUSE_<ms>` pauses before the next delta; `STREAM_SILENCE_<s>` sends
-`ping` events only before the first block. `STREAM_ERROR`, `STREAM_CUT` and
-`STREAM_HOLD` fire once per unique id; the others apply every time.
+`ping` events only before the first block. `STREAM_ERROR`, `STREAM_CUT` and `STREAM_HOLD` fire once per unique id; the others apply every time.
+
+### `POST /model/{id}/converse-stream` and `POST /model/{id}/converse`
+
+Accept a Bedrock Converse request body. `/model/{id}/converse-stream` answers
+`application/vnd.amazon.eventstream` with AWS event-stream frames carrying a
+prelude CRC32 and a message CRC32: `messageStart`, `contentBlockStart` (for a
+tool use), `contentBlockDelta` (`text`, or `toolUse.input` fragments),
+`contentBlockStop`, `messageStop` (`stopReason`) and `metadata` (`usage`).
+The `/converse` twin answers the JSON Converse response with
+the same content and usage fixtures (`inputTokens: 10`, `outputTokens: 5`,
+`totalTokens: 15`). Markers are read from the final user message as on
+`/v1/messages`; `STREAM_ERROR:<id>` emits a `throttlingException` exception
+frame after the first delta. `STREAM_SILENCE_<s>` sends `ping` events only
+before the first event.
+
+The stub can also listen on a TLS port (`-tls-addr`, `-tls-cert`, `-tls-key`,
+or `GEARBOX_STUB_TLS_ADDR`, `GEARBOX_STUB_TLS_CERT`, `GEARBOX_STUB_TLS_KEY`).
+The Bedrock Deployment points at that listener because the bearer signer
+refuses plain HTTP.
 
 ### `GET /calls`
 
@@ -156,9 +176,10 @@ with `index`, `authorization_sha256`, `model`, `last_user_text`, `final_role`,
 `tool_names`, `assistant_tool_call_ids`, `issued_tool_call_ids`, `tool_call_id`,
 `tool_result`, `media`, `hold`, `response_format_type`, `delay_ms`, `reply`
 (`text`, `tool_call`, `json`, `length` or `error`) and `created_at`. `route`
-names the stub route (`/v1/chat/completions` or `/v1/messages`), `stream`
-whether the request asked for a stream, and `api_key_sha256` is the digest of
-`X-Api-Key` when the request carried one.
+names the stub route (`/v1/chat/completions`, `/v1/messages`,
+`/model/{id}/converse-stream` or `/model/{id}/converse`), `stream` whether the
+request asked for a stream, `tls` whether it arrived on the TLS listener, and
+`api_key_sha256` is the digest of `X-Api-Key` when the request carried one.
 `last_user_text` is the text of the last `user` message, which survives a tool
 round trip's tool result; `final_role` names the message the rules above looked
 at. `media` lists one descriptor `{"kind", "media_type", "size", "sha256"}` per
@@ -195,6 +216,8 @@ open another's hold.
 just contract-stub                      # 127.0.0.1:8099
 GEARBOX_STUB_ADDR=127.0.0.1:9000 just contract-stub
 GEARBOX_STUB_SLOW_MS=1500 just contract-stub
+GEARBOX_STUB_TLS_ADDR=127.0.0.1:8098 GEARBOX_STUB_TLS_CERT=server.pem \
+  GEARBOX_STUB_TLS_KEY=server.key just contract-stub
 ```
 
 ## What the suite proves
@@ -278,7 +301,10 @@ It:
 3. writes the Instance file, the stub's OpenAI and Anthropic instance keys and
    three static API keys,
 4. runs `migrate`, `api` and `worker` with `GEARBOX_ENABLE_MEDIA=true`, starts
-   the stub, and exports the six variables above,
+   the stub on its plain and TLS listeners, and exports the six variables
+   above. The worker alone gets `SSL_CERT_FILE` pointing at the system roots
+   plus the contract CA so its Bedrock bearer call trusts the stub's TLS
+   certificate,
 5. runs `just contract-test` and stops everything on exit.
 
 ```sh
@@ -288,12 +314,15 @@ GEARBOX_BIN=/path/to/gearbox just contract-local
 `scripts/contract-smoke.sh <format>` boots the same stack (the helper also
 writes the Anthropic key, sets `GEARBOX_ENABLE_STREAMING=true` and a raised
 `GEARBOX_RETRY_CALLER_CAP`, and exports `GEARBOX_KEY_STREAM`) and sends one
-streamed Call through the raw HTTP API for that format (currently `anthropic`),
-asserting `call.start`, a `block.delta`, `call.end` succeeded, the read-back
-Call and the stub's stream record:
+streamed Call through the raw HTTP API for that format (`anthropic` or
+`bedrock`), asserting `call.start`, a `block.delta`, `call.end` succeeded, the
+read-back Call and the stub's stream record. The Bedrock smoke supplies a
+synthetic non-decodable `bedrock-short-term` credential and asserts the stub
+saw the bearer request over TLS:
 
 ```sh
 GEARBOX_BIN=/path/to/gearbox scripts/contract-smoke.sh anthropic
+GEARBOX_BIN=/path/to/gearbox scripts/contract-smoke.sh bedrock
 ```
 
 Ports are overridable for a host already using the defaults:
@@ -305,6 +334,7 @@ Ports are overridable for a host already using the defaults:
 | `CONTRACT_CLUSTER_PORT` | `18444` | in-cluster listener (TLS) |
 | `CONTRACT_HEALTH_PORT` | `18445` | health listener (TLS) |
 | `CONTRACT_STUB_PORT` | `8099` | provider stub |
+| `CONTRACT_STUB_TLS_PORT` | `8098` | provider stub (TLS) |
 
 On failure the helper keeps its work directory and prints
 `contract-local: kept <dir>`; the directory holds the Instance file, the
@@ -328,4 +358,7 @@ The CI path is a server build that starts Gearbox and the stub itself and then
 runs `just contract-test` with the six variables set. It must create the
 instance-credential file the fragment names and start Gearbox with
 `GEARBOX_ENABLE_MEDIA=true`. Stream cases also need `GEARBOX_ENABLE_STREAMING=true`,
-the Anthropic key file and a raised `GEARBOX_RETRY_CALLER_CAP`.
+the Anthropic key file and a raised `GEARBOX_RETRY_CALLER_CAP`. Bedrock stream
+cases also need the stub's TLS listener (`-tls-addr`, `-tls-cert`, `-tls-key`)
+serving a certificate signed by the contract CA, and the worker to trust that CA
+(`SSL_CERT_FILE` on the worker process only, as `contract-local.sh` does).

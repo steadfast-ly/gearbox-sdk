@@ -2,7 +2,7 @@
 #
 # Merge these entries into a running Instance, or start the whole file with
 # `just contract-local`. The names are part of the interface: the suite calls
-# Alias `contract`, and contract/README.md documents the two Caller identities
+# Alias `contract`, and contract/README.md documents the three Caller identities
 # its keys authenticate as. Nothing here names a customer.
 #
 # The provider is the reference stub in contract/stub. Its `secret_file` is the
@@ -85,6 +85,30 @@ catalog:
       provider: anthropic
       upstream_model: contract-model
       base_url: http://127.0.0.1:8099
+      capabilities:
+        context_window: 128000
+        max_output: 4096
+        streaming: true
+        native_schema: true
+        images: true
+        image_media_types: [image/png, image/jpeg, image/webp]
+        documents: true
+        document_media_types: [application/pdf]
+      service_tiers: [standard]
+      prices:
+        standard:
+          input_usd_per_mtok: "1.00"
+          cache_read_usd_per_mtok: "0.10"
+          output_usd_per_mtok: "2.00"
+    - name: contract-stream-bedrock
+      maker: anthropic
+      family: stream-stub
+      version: "1"
+      provider: bedrock
+      account: "123456789012"
+      region: us-east-1
+      upstream_model: contract-model
+      base_url: https://127.0.0.1:8098
       capabilities:
         context_window: 128000
         max_output: 4096

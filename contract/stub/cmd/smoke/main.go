@@ -4,8 +4,10 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -17,10 +19,24 @@ import (
 
 type formatSpec struct {
 	family, version, provider, route string
+	credentialHeader                 string
+	bearerSecret                     string
+	requireTLS                       bool
 }
 
+const bedrockCredentialSecret = "bedrock-api-key-stub!"
+
 var formats = map[string]formatSpec{
-	"anthropic": {"stream-stub", "1", "anthropic", "/v1/messages"},
+	"anthropic": {"stream-stub", "1", "anthropic", "/v1/messages", "", "", false},
+	"bedrock": {
+		family:           "stream-stub",
+		version:          "1",
+		provider:         "bedrock",
+		route:            "/model/contract-model/converse-stream",
+		credentialHeader: `bedrock="` + bedrockCredentialSecret + `";type="bedrock-short-term"`,
+		bearerSecret:     bedrockCredentialSecret,
+		requireTLS:       true,
+	},
 }
 
 func main() {
@@ -35,7 +51,7 @@ func main() {
 func run(format string) error {
 	spec, ok := formats[format]
 	if !ok {
-		return fmt.Errorf("unknown format %q (supported: anthropic)", format)
+		return fmt.Errorf("unknown format %q (supported: anthropic, bedrock)", format)
 	}
 	base, key, stub := os.Getenv("GEARBOX_URL"), os.Getenv("GEARBOX_KEY_STREAM"), os.Getenv("GEARBOX_STUB_URL")
 	if base == "" || key == "" || stub == "" {
@@ -55,6 +71,9 @@ func run(format string) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Idempotency-Key", "contract-smoke-"+format)
+	if spec.credentialHeader != "" {
+		req.Header.Set("Gearbox-Credentials", spec.credentialHeader)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("POST /v1/calls: %w", err)
@@ -142,24 +161,47 @@ func run(format string) error {
 
 	var stubBody struct {
 		Calls []struct {
-			Route  string `json:"route"`
-			Stream bool   `json:"stream"`
+			Route               string `json:"route"`
+			Stream              bool   `json:"stream"`
+			TLS                 bool   `json:"tls"`
+			AuthorizationSHA256 string `json:"authorization_sha256"`
 		} `json:"calls"`
 	}
 	if err := getJSON(client, strings.TrimRight(stub, "/")+"/calls", "", &stubBody); err != nil {
 		return err
 	}
-	found := 0
+	wantAuth := ""
+	if spec.bearerSecret != "" {
+		wantAuth = sha256Hex("Bearer " + spec.bearerSecret)
+	}
+	found, routeFound := 0, 0
 	for _, c := range stubBody.Calls {
-		if c.Stream && c.Route == spec.route {
-			found++
+		if !c.Stream || c.Route != spec.route {
+			continue
 		}
+		routeFound++
+		if spec.requireTLS && !c.TLS {
+			continue
+		}
+		if wantAuth != "" && c.AuthorizationSHA256 != wantAuth {
+			continue
+		}
+		found++
 	}
 	if found == 0 {
-		return fmt.Errorf("stub recorded no stream request on %s", spec.route)
+		if routeFound == 0 {
+			return fmt.Errorf("stub recorded no stream request on %s", spec.route)
+		}
+		return fmt.Errorf("stub recorded %d stream request(s) on %s, none with tls=%v and the expected bearer digest",
+			routeFound, spec.route, spec.requireTLS)
 	}
-	fmt.Printf("stub recorded stream requests on %s: %d\n", spec.route, found)
+	fmt.Printf("stub recorded stream requests on %s: %d (tls=%v)\n", spec.route, found, spec.requireTLS)
 	return nil
+}
+
+func sha256Hex(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
 }
 
 func getJSON(client *http.Client, url, authorization string, out any) error {

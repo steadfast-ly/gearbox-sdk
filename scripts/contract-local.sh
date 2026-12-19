@@ -21,6 +21,7 @@ API_PORT="${CONTRACT_API_PORT:-18443}"
 CLUSTER_PORT="${CONTRACT_CLUSTER_PORT:-18444}"
 HEALTH_PORT="${CONTRACT_HEALTH_PORT:-18445}"
 STUB_PORT="${CONTRACT_STUB_PORT:-8099}"
+TLS_STUB_PORT="${CONTRACT_STUB_TLS_PORT:-8098}"
 
 WORK="$(mktemp -d /tmp/gearbox-contract.XXXXXX)"
 PG_NAME="gearbox-contract-pg-$$"
@@ -52,6 +53,18 @@ mkdir -p "$WORK/certs"
 
 echo "==> certificates"
 "$ROOT/scripts/contract-certs.sh" "$WORK/certs"
+SYSTEM_ROOTS=""
+for candidate in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+    if [[ -f "$candidate" ]]; then
+        SYSTEM_ROOTS="$candidate"
+        break
+    fi
+done
+if [[ -z "$SYSTEM_ROOTS" ]]; then
+    echo "contract-local: no system CA bundle found" >&2
+    exit 1
+fi
+cat "$SYSTEM_ROOTS" "$WORK/certs/ca.pem" > "$WORK/certs/worker-roots.pem"
 
 echo "==> instance config and keys"
 printf 'contract-instance-openai-key\n' > "$WORK/openai-key"
@@ -59,6 +72,7 @@ printf 'contract-instance-anthropic-key\n' > "$WORK/anthropic-key"
 sed -e "s|/tmp/gearbox-contract/openai-key|$WORK/openai-key|" \
     -e "s|/tmp/gearbox-contract/anthropic-key|$WORK/anthropic-key|" \
     -e "s|127.0.0.1:8099|127.0.0.1:$STUB_PORT|" \
+    -e "s|127.0.0.1:8098|127.0.0.1:$TLS_STUB_PORT|" \
     "$ROOT/contract/instance.yaml" > "$WORK/instance.yaml"
 
 KEY_SYNC="$(openssl rand -hex 24)"
@@ -137,7 +151,7 @@ fi
 echo "==> api and worker"
 "$GEARBOX_BIN" api > "$WORK/api.log" 2>&1 &
 PIDS+=("$!")
-"$GEARBOX_BIN" worker > "$WORK/worker.log" 2>&1 &
+SSL_CERT_FILE="$WORK/certs/worker-roots.pem" "$GEARBOX_BIN" worker > "$WORK/worker.log" 2>&1 &
 PIDS+=("$!")
 
 for _ in $(seq 1 120); do
@@ -158,20 +172,28 @@ if (exec 3<>"/dev/tcp/127.0.0.1/$STUB_PORT") 2>/dev/null; then
     echo "contract-local: port $STUB_PORT is already in use; set CONTRACT_STUB_PORT" >&2
     exit 1
 fi
-"$WORK/stub" -addr "127.0.0.1:$STUB_PORT" > "$WORK/stub.log" 2>&1 &
+if (exec 3<>"/dev/tcp/127.0.0.1/$TLS_STUB_PORT") 2>/dev/null; then
+    echo "contract-local: port $TLS_STUB_PORT is already in use; set CONTRACT_STUB_TLS_PORT" >&2
+    exit 1
+fi
+"$WORK/stub" -addr "127.0.0.1:$STUB_PORT" \
+    -tls-addr "127.0.0.1:$TLS_STUB_PORT" \
+    -tls-cert "$WORK/certs/server.pem" \
+    -tls-key "$WORK/certs/server.key" > "$WORK/stub.log" 2>&1 &
 stub_pid=$!
 PIDS+=("$stub_pid")
 ready=0
 for _ in $(seq 1 40); do
     if body="$(curl -fsS "http://127.0.0.1:$STUB_PORT/healthz" 2>/dev/null)" \
-        && [[ "$body" == *"\"pid\":$stub_pid}"* ]]; then
+        && [[ "$body" == *"\"pid\":$stub_pid}"* ]] \
+        && curl -fsS --cacert "$WORK/certs/ca.pem" "https://127.0.0.1:$TLS_STUB_PORT/healthz" >/dev/null 2>&1; then
         ready=1
         break
     fi
     sleep 0.25
 done
 if (( ready == 0 )); then
-    echo "contract-local: the launched stub did not answer on port $STUB_PORT" >&2
+    echo "contract-local: the launched stub did not answer on ports $STUB_PORT and $TLS_STUB_PORT" >&2
     tail -20 "$WORK/stub.log" >&2 || true
     exit 1
 fi

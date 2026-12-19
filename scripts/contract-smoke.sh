@@ -5,9 +5,9 @@ set -euo pipefail
 
 format="${1:-}"
 case "$format" in
-    anthropic) ;;
+    anthropic | bedrock) ;;
     "") echo "usage: contract-smoke.sh <format>" >&2; exit 2 ;;
-    *) echo "contract-smoke: unknown format '$format' (supported: anthropic)" >&2; exit 2 ;;
+    *) echo "contract-smoke: unknown format '$format' (supported: anthropic, bedrock)" >&2; exit 2 ;;
 esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
