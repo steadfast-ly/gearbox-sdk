@@ -232,6 +232,11 @@ func (s *snapshotter) writeMethodSet(set *types.MethodSet, label string) {
 }
 
 func (s *snapshotter) formatType(t types.Type) string {
+	if alias, ok := t.(*types.Alias); ok {
+		if pkg := alias.Obj().Pkg(); pkg != nil && !inModule(pkg) && isStdlib(pkg) {
+			return s.qualifiedName(alias.Obj())
+		}
+	}
 	t = types.Unalias(t)
 	switch t := t.(type) {
 	case *types.Basic:
@@ -423,6 +428,11 @@ func (s *snapshotter) expand(named *types.Named) bool {
 
 func inModule(pkg *types.Package) bool {
 	return strings.HasPrefix(pkg.Path(), "github.com/steadfast-ly/gearbox-sdk/")
+}
+
+func isStdlib(pkg *types.Package) bool {
+	first, _, _ := strings.Cut(pkg.Path(), "/")
+	return !strings.Contains(first, ".")
 }
 
 func exportedFields(st *types.Struct) []structField {
