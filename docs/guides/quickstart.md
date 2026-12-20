@@ -139,7 +139,7 @@ func main() {
 
 ```sh
 go mod init <module>   # fresh directory only; skip in an existing module
-go get github.com/steadfast-ly/gearbox-sdk@v0.2.0
+go get github.com/steadfast-ly/gearbox-sdk@v0.3.0
 go mod tidy
 go run .
 ```
@@ -153,7 +153,7 @@ instead of the pin.
 Install the package first (the pin is on [Installing](installing.md)):
 
 ```sh
-pip install steadfast-gearbox==0.2.0
+pip install steadfast-gearbox==0.3.0
 ```
 
 The Python client has the same flow. `run` accepts the Call and waits for a

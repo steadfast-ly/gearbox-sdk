@@ -16,7 +16,7 @@ existing module), fetch the release module, and tidy its dependencies:
 
 ```sh
 go mod init <module>
-go get github.com/steadfast-ly/gearbox-sdk@v0.2.0
+go get github.com/steadfast-ly/gearbox-sdk@v0.3.0
 go mod tidy
 ```
 
@@ -33,7 +33,7 @@ against it needs nothing from a Gearbox installation. See
 ## Python
 
 ```sh
-pip install steadfast-gearbox==0.2.0
+pip install steadfast-gearbox==0.3.0
 ```
 
 ```python
@@ -47,7 +47,7 @@ Python 3.11 or newer. The pydantic-ai `Model` adapter is an optional extra
 from the same release:
 
 ```sh
-pip install 'steadfast-gearbox[pydantic-ai]==0.2.0'
+pip install 'steadfast-gearbox[pydantic-ai]==0.3.0'
 ```
 
 See [the Python guide](python.md).

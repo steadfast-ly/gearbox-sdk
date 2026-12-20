@@ -64,14 +64,14 @@ and tidy:
 
 ```sh
 go mod init <module>
-go get github.com/steadfast-ly/gearbox-sdk@v0.2.0
+go get github.com/steadfast-ly/gearbox-sdk@v0.3.0
 go mod tidy
 ```
 
 Python:
 
 ```sh
-pip install steadfast-gearbox==0.2.0
+pip install steadfast-gearbox==0.3.0
 ```
 
 The Python examples import `httpx` directly for CA trust; `httpx` is a runtime
