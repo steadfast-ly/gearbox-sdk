@@ -1217,7 +1217,7 @@ type StreamError struct {
 type StreamEvent struct {
   ID string
   Type string
-  Data jsontext.Value
+  Data json.RawMessage
 }
   methods (StreamEvent):
     Decode() (any, error)
@@ -1225,7 +1225,7 @@ type StreamEvent struct {
     Decode() (any, error)
 type StreamEventUnknown struct {
   Type string
-  Data jsontext.Value
+  Data json.RawMessage
 }
   methods (StreamEventUnknown):
     (none)
