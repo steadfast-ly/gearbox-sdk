@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "steadfast-gearbox"
-version = "0.2.0"
+version = "0.3.0"
 description = "Python client and pydantic-ai model adapter for Gearbox."
 readme = "README.md"
 requires-python = ">=3.11"
