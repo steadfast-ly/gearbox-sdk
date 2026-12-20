@@ -13,7 +13,7 @@ just contract-test     # Go, Python and TypeScript suites against GEARBOX_URL
 just contract-stub     # the reference provider stub, locally
 just contract-local    # Postgres + a Gearbox binary + the stub + the suite
 scripts/contract-smoke.sh anthropic   # one streamed Call, raw HTTP
-scripts/contract-published.sh v0.2.0  # a released SDK tag against the pinned build
+scripts/contract-published.sh v0.3.0  # a released SDK tag against the pinned build
 ```
 
 ## The interface
@@ -368,7 +368,7 @@ released suite passes, raw-HTTP probes check `/v1/aliases` reports streaming
 and that a webhook delivery for a fresh Call is signed and carries no content.
 
 ```sh
-GEARBOX_BIN=/path/to/gearbox scripts/contract-published.sh v0.2.0
+GEARBOX_BIN=/path/to/gearbox scripts/contract-published.sh v0.3.0
 ```
 
 ## Running locally

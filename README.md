@@ -5,9 +5,9 @@ gateway that runs each Call -- one model request -- as a durable job.
 
 | Package | Install |
 | --- | --- |
-| Go | `go get github.com/steadfast-ly/gearbox-sdk@v0.2.0` |
-| Python | `pip install steadfast-gearbox==0.2.0` (import `gearbox`) |
-| Python + pydantic-ai | `pip install 'steadfast-gearbox[pydantic-ai]==0.2.0'` |
+| Go | `go get github.com/steadfast-ly/gearbox-sdk@v0.3.0` |
+| Python | `pip install steadfast-gearbox==0.3.0` (import `gearbox`) |
+| Python + pydantic-ai | `pip install 'steadfast-gearbox[pydantic-ai]==0.3.0'` |
 
 Documentation: **https://steadfast-ly.github.io/gearbox-sdk/**
 

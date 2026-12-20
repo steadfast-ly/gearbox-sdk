@@ -6,6 +6,12 @@ each Rung's streaming API where the Deployment allows it, relays each Attempt's
 output, tells the client when provisional output must be discarded, and ends
 with the same terminal Call body a sync `200` carries.
 
+Streaming works only on a Gearbox server with streaming switched on
+(`GEARBOX_ENABLE_STREAMING`). See [The operator switch](#the-operator-switch)
+for the operator side, and note that streaming iterators (`StreamCall`/
+`AttachStream` in Go, `stream_call`/`attach_stream` in Python, and the buffered
+pydantic-ai streaming) require SDK `v0.3.0` or later.
+
 A streamed Call is still one durable job. Disconnecting detaches the reader; the
 Call continues and its result stays readable. `DELETE /v1/calls/{id}` (or
 `cancel_call` / `CancelCall`) is the cancel.
